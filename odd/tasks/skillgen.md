@@ -38,7 +38,7 @@ Update mode and market research follow after the MVP.
 
 - T5f S6,S8: `skillgen suggest <path>` + TUI `t` topics screen: market topics missing from a skill, each backed by a search-result URL, report only, never writes — worker — commit: 7c78c1f
 - T5h S9,S11: lint accepts section headings with trailing text (found by a real LLM run) — inline — commit: b8db0c6
-- T5i S9: create prompt states a 600-token hard limit and a reply over it is sent back once for shortening — inline — commit: pending
+- T5i S9: create prompt states a 600-token hard limit and a reply over it is sent back once for shortening — inline — commit: 8350113
 
 ## Log
 - L1: "Quier elaborar un proyecto para generar skills segun mis necesidades, debe ser en terminal (rust como base), que segun mi preferencia, me cree la skills o me actualice una skill segun el estado actual del mercado."
