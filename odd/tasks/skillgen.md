@@ -15,6 +15,9 @@ Update mode and market research follow after the MVP.
 - S11: `skillgen lint <path>`: validates Pi rules (name regex, <=64, <=1024, name equals folder) and the S9 rules.
 - S12: non-interactive subcommands `create`, `update <path> --yes`, `check`, `lint` so the Pi agent can call the tool from bash.
 - S13: default output folder `~/.agents/skills`, configurable via out_dir; after writing print a hint to run /reload; never write .atl/skill-registry.md (owned by the Gentle Shell extension).
+- S14: Anyone can install and run it: user-level config that works from any directory (`skillgen init` creates it), secrets file readable only by the user, `check` warns when it is not.
+- S15: Easy download: one-line installer with checksum verification, prebuilt binaries (Linux, macOS, Windows), package named `skillgen`, release workflow dry-run before publishing.
+- S16: Public repo hygiene: quickstart README, CHANGELOG, CONTRIBUTING, SECURITY, default branch `main`.
 - S7: Update mode shows a diff and asks confirmation before writing — post-MVP.
 
 ## Tasks
@@ -40,6 +43,10 @@ Update mode and market research follow after the MVP.
 - T5h S9,S11: lint accepts section headings with trailing text (found by a real LLM run) — inline — commit: b8db0c6
 - T5i S9: create prompt states a 600-token hard limit and a reply over it is sent back once for shortening — inline — commit: 8350113
 
+- T11 S14: config discovery (shell > ./dotenv file > user config dir; ./skillgen.toml > user config.toml), `skillgen init`, secrets-file permission check — worker — commit: pending
+- T12 S15: package rename to `skillgen`, release workflow (checksums, Windows, dry run), install.sh — inline — commit: pending
+- T13 S16: README quickstart, CHANGELOG, CONTRIBUTING, SECURITY, main branch — inline — commit: pending
+
 ## Log
 - L1: "Quier elaborar un proyecto para generar skills segun mis necesidades, debe ser en terminal (rust como base), que segun mi preferencia, me cree la skills o me actualice una skill segun el estado actual del mercado."
 - L2: Answers: Multi-formato; Ambas; Llamando a un LLM (API); TUI interactiva (ratatui).
@@ -51,3 +58,4 @@ Update mode and market research follow after the MVP.
 - L8: "No tengo ninguna, existe una opción gratuita? Cual de las opciones de docs oficiales son las mejores?" then "Listo, mientras me registro con Tavily." — go ahead with T5 starting at registry sources (no key needed); Tavily later.
 - L9: After a proposal to integrate with Gentle Shell skills (adopt the Gentle style guide, `check`, `lint`, non-interactive subcommands, default ~/.agents/skills): "Si, adoptemos, y para lo siguiente si." — order: T8 check, T5e Tavily, T9 format+lint, T10 subcommands.
 - L10: "quiero que acabes todo y avisame cuando lo hayas hecho." — real LLM runs executed: create (format OK, ~670-690 tokens) and update (clap 3 -> clap 4, dry-run then --yes).
+- L11: "Toma la mejor desición posible. La de mejor ingieneria. Quiero tener un proyecto listo, no solamente para usarlo yo, sino para que cualquiera pueda usarlo. Y que sea sencillo de descargar." — user delegates engineering decisions; goal: public-ready and easy to download.
