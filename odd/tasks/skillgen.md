@@ -32,7 +32,7 @@ Update mode and market research follow after the MVP.
 - T5e S6: Tavily web search source (key `TAVILY_API_KEY`, user is registering) — inline — commit: 229f8c9
 
 - T9 S9,S11: Gentle-style output (prompt, render with license/metadata, validation) + `skillgen lint` — commit: b7f7766
-- T10 S12,S13: non-interactive subcommands + default `~/.agents/skills` + /reload hint — commit: pending
+- T10 S12,S13: non-interactive subcommands + default `~/.agents/skills` + /reload hint — commit: 506bffe
 
 - T5g S8: quality fixes from the real run: patch keeps the author's version precision; review row puts the evidence URL on its own line — inline — commit: 6e4bc57
 
