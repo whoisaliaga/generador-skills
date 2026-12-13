@@ -1,0 +1,8 @@
+[package]
+name = "skillgen-llm"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ureq = { version = "2", features = ["json"] }
+serde_json = "1"
