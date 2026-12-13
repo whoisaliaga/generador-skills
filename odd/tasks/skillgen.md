@@ -34,7 +34,7 @@ Update mode and market research follow after the MVP.
 - T9 S9,S11: Gentle-style output (prompt, render with license/metadata, validation) + `skillgen lint` — commit: b7f7766
 - T10 S12,S13: non-interactive subcommands + default `~/.agents/skills` + /reload hint — commit: pending
 
-- T5g S8: quality fixes from the real run: patch keeps the author's version precision; review row puts the evidence URL on its own line — inline — commit: pending
+- T5g S8: quality fixes from the real run: patch keeps the author's version precision; review row puts the evidence URL on its own line — inline — commit: 6e4bc57
 
 ## Log
 - L1: "Quier elaborar un proyecto para generar skills segun mis necesidades, debe ser en terminal (rust como base), que segun mi preferencia, me cree la skills o me actualice una skill segun el estado actual del mercado."
