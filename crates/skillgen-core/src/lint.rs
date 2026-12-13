@@ -218,7 +218,15 @@ pub fn lint(text: &str, folder_name: Option<&str>) -> Vec<LintFinding> {
     };
 
     let found = headings(&body);
-    let position = |s: &str| found.iter().position(|h| h.eq_ignore_ascii_case(s));
+    // A heading names a section when it starts with it and does not run straight on into a word,
+    // so `## Hard Rules: never break these` counts and `## Rules, with Hard Rules` does not.
+    let names = |h: &str, s: &str| {
+        h.len() > s.len()
+            && h.is_char_boundary(s.len())
+            && h[..s.len()].eq_ignore_ascii_case(s)
+            && h[s.len()..].chars().next().is_some_and(|c| !c.is_alphanumeric())
+    };
+    let position = |s: &str| found.iter().position(|h| h.eq_ignore_ascii_case(s) || names(h, s));
     for s in SECTIONS {
         if position(s).is_none() {
             push(warn, "section-missing", format!("missing section `{s}`"));
@@ -231,7 +239,7 @@ pub fn lint(text: &str, folder_name: Option<&str>) -> Vec<LintFinding> {
         let order: Vec<&str> = actual.iter().map(|(_, s)| *s).collect();
         push(warn, "section-order", format!("sections out of order: {}; expected {}", order.join(", "), SECTIONS.join(", ")));
     }
-    if found.iter().any(|h| h.eq_ignore_ascii_case("keywords")) {
+    if found.iter().any(|h| h.eq_ignore_ascii_case("keywords") || names(h, "keywords")) {
         push(warn, "section-keywords", "remove the `Keywords` section; put trigger words in the description".into());
     }
 
@@ -367,6 +375,22 @@ mod tests {
         );
         let flow = good().replace("metadata:\n  author: me\n  version: \"1.0\"", "metadata: {author: me, version: \"1.0\"}");
         assert!(lint(&flow, None).is_empty());
+    }
+
+    #[test]
+    fn section_headings_may_carry_a_parenthetical_or_trailing_words() {
+        let body = BODY
+            .replace("## Activation Contract", "## Activation Contract (when to use the skill)")
+            .replace("## Hard Rules", "## Hard Rules: never break these")
+            .replace("## Decision Gates", "## Decision gates (choose a path)");
+        let f = lint(&doc(&front(), &body), None);
+        assert!(!has(&f, Severity::Warning, "section-missing"), "trailing text must not hide a section: {f:?}");
+        assert!(!has(&f, Severity::Warning, "section-order"), "{f:?}");
+        // A heading with the section name only at the end is not that section.
+        let wrong = BODY.replace("## Hard Rules", "## Rules that matter, with Hard Rules");
+        assert!(has(&lint(&doc(&front(), &wrong), None), Severity::Warning, "section-missing"), "the name must come first");
+        let kw = BODY.replace("## References", "## Keywords (trigger words)\n\n- a\n\n## References");
+        assert!(has(&lint(&doc(&front(), &kw), None), Severity::Warning, "section-keywords"), "{kw}");
     }
 
     #[test]
