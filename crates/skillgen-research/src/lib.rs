@@ -1,6 +1,8 @@
 //! Market sources: official registries answer "what is the current version of X?".
 //! Every finding carries the URL it came from; nothing is reported without a source.
 use serde_json::Value;
+pub mod web;
+pub use web::{Hit, Tavily, WebSearch};
 
 const USER_AGENT: &str = concat!("skillgen/", env!("CARGO_PKG_VERSION"));
 

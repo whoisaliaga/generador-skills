@@ -7,12 +7,12 @@ use ratatui::{DefaultTerminal, Frame};
 use skillgen_core::Skill;
 use skillgen_export::{export, ExportError};
 use skillgen_llm::{chat, Config, Usage};
-use skillgen_research::{CratesIo, EndOfLife, GitHubReleases, Npm, PyPi, Source};
-use skillgen_tui::update::{entry_row, item_row, start_choice, Effect, Key, Screen as UpdateScreen, StartChoice, UpdateFlow};
+use skillgen_research::{CratesIo, EndOfLife, GitHubReleases, Npm, PyPi, Source, WebSearch};
+use skillgen_tui::update::{web_search_from_env, entry_row, item_row, start_choice, Effect, Key, Screen as UpdateScreen, StartChoice, UpdateFlow};
 use skillgen_tui::check;
 use skillgen_tui::{build_prompt, load_env_file, parse_reply, FileConfig, Form, Prefs};
 use skillgen_update::patch::DiffLine;
-use skillgen_update::{run_update, UpdateItem};
+use skillgen_update::{run_update_with_web, UpdateItem};
 use std::path::Path;
 
 enum Screen {
@@ -48,7 +48,10 @@ fn analyze(skill: &Skill, file: &FileConfig) -> Result<Vec<UpdateItem>, String> 
         Box::new(EndOfLife::new()),
         Box::new(GitHubReleases::new(token)),
     ];
-    run_update(skill, ask, &sources)
+    // TAVILY_API_KEY (shell wins over the dotenv file, which is already loaded) enables the web
+    // fallback; without it the run is registry-only, exactly as before.
+    let web = web_search_from_env(|k| std::env::var(k).ok());
+    run_update_with_web(skill, ask, &sources, web.as_ref().map(|t| t as &dyn WebSearch))
 }
 
 fn to_key(code: KeyCode) -> Key {

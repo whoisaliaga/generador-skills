@@ -302,7 +302,7 @@ pub fn render(report: &Report) -> String {
     for k in &report.keys {
         let role = match k.name {
             "LLM_API_KEY" => "required",
-            "TAVILY_API_KEY" => "optional; Tavily web search is not implemented yet",
+            "TAVILY_API_KEY" => "optional; web search fallback in update mode for claims the registries cannot verify",
             _ => "optional; only raises the GitHub API rate limit",
         };
         let _ = writeln!(o, "{} ({role})", k.name);
@@ -571,7 +571,8 @@ mod tests {
         assert_eq!(problem_count(&r), 1);
         let text = render(&r);
         assert!(text.contains("LLM_API_KEY (required)") && text.contains("PROBLEM: required but not set"), "{text}");
-        assert!(text.contains("Tavily web search is not implemented yet"), "{text}");
+        assert!(text.contains("TAVILY_API_KEY (optional; web search fallback in update mode"), "{text}");
+        assert!(!text.contains("not implemented"), "{text}");
         assert!(text.contains("exit code 1"), "{text}");
 
         let r = report_for(&[("LLM_API_KEY", SECRET)], &[("LLM_API_KEY", SECRET)]);

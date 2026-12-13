@@ -2,6 +2,7 @@
 //! write only after an explicit `y`. `main.rs` only renders this state and feeds keys.
 use skillgen_core::Skill;
 use skillgen_export::{list_skills, load_skill, save_text};
+use skillgen_research::Tavily;
 use skillgen_update::patch::DiffLine;
 use skillgen_update::{preview, UpdateItem, Verdict};
 use std::path::{Path, PathBuf};
@@ -75,6 +76,18 @@ pub struct UpdateFlow {
     pub out_dir: PathBuf,
     pub screen: Screen,
     pub status: String,
+}
+
+/// Tavily web search when `TAVILY_API_KEY` is set and not blank (trimmed). `TAVILY_BASE_URL`,
+/// when set and not blank, replaces the default endpoint (for local testing). `None` otherwise,
+/// which keeps update mode registry-only.
+pub fn web_search_from_env(lookup: impl Fn(&str) -> Option<String>) -> Option<Tavily> {
+    let non_blank = |k: &str| lookup(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let tavily = Tavily::new(non_blank("TAVILY_API_KEY")?);
+    Some(match non_blank("TAVILY_BASE_URL") {
+        Some(url) => tavily.with_base_url(url),
+        None => tavily,
+    })
 }
 
 pub fn entry_row(e: &Entry) -> String {
@@ -375,6 +388,48 @@ mod tests {
         it[0].change = None;
         it[0].error = Some("model down".into());
         assert!(item_row(&it[0]).contains("model down"));
+    }
+
+    #[test]
+    fn web_search_is_built_only_from_a_non_blank_key() {
+        let none = |_: &str| None;
+        assert!(web_search_from_env(none).is_none());
+        let blank = |k: &str| (k == "TAVILY_API_KEY").then(|| "   ".to_string());
+        assert!(web_search_from_env(blank).is_none());
+        let set = |k: &str| (k == "TAVILY_API_KEY").then(|| " tvly-super-secret-123 ".to_string());
+        let t = web_search_from_env(set).unwrap();
+        assert_eq!(t.base_url, skillgen_research::web::DEFAULT_TAVILY_URL);
+        assert!(!format!("{t:?}").contains("super-secret"));
+        let both = |k: &str| match k {
+            "TAVILY_API_KEY" => Some("tvly-super-secret-123".to_string()),
+            "TAVILY_BASE_URL" => Some("http://127.0.0.1:9".to_string()),
+            _ => None,
+        };
+        assert_eq!(web_search_from_env(both).unwrap().base_url, "http://127.0.0.1:9");
+        let blank_url = |k: &str| match k {
+            "TAVILY_API_KEY" => Some("tvly-x".to_string()),
+            "TAVILY_BASE_URL" => Some(" ".to_string()),
+            _ => None,
+        };
+        assert_eq!(web_search_from_env(blank_url).unwrap().base_url, skillgen_research::web::DEFAULT_TAVILY_URL);
+        let url_only = |k: &str| (k == "TAVILY_BASE_URL").then(|| "http://127.0.0.1:9".to_string());
+        assert!(web_search_from_env(url_only).is_none(), "a base URL alone does not enable web search");
+    }
+
+    #[test]
+    fn web_verified_outdated_row_shows_the_evidence_url() {
+        let c = Claim { text: "Format with black.".into(), registry: "web".into(), subject: "python formatter".into(), stated_version: "black".into() };
+        let item = UpdateItem {
+            claim: c.clone(),
+            verdict: Verdict::Outdated { latest: "ruff".into(), source_url: "https://hit/1".into(), note: Some("ruff replaced black".into()) },
+            change: Some(Change { claim: c, old: "Format with black.".into(), new: "Format with ruff.".into(), source_url: "https://hit/1".into() }),
+            error: None,
+            accepted: true,
+        };
+        let row = item_row(&item);
+        for needle in ["[x]", "python formatter (web)", "black -> ruff", "outdated", "https://hit/1"] {
+            assert!(row.contains(needle), "{row} lacks {needle}");
+        }
     }
 
     #[test]

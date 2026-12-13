@@ -4,7 +4,9 @@
 use skillgen_core::Skill;
 pub mod patch;
 pub mod pipeline;
-pub use pipeline::{preview, run_update, UpdateItem};
+pub mod web;
+pub use pipeline::{preview, run_update, run_update_with_web, UpdateItem};
+pub use web::{verify_with_web, MAX_WEB_CLAIMS, WEB};
 
 use skillgen_research::{Finding, Source};
 
@@ -74,6 +76,25 @@ pub fn extract_claims(
     parse_claims(&ask(&system, &user)?)
 }
 
+/// Extraction prompt that also allows `web` claims: non-package facts only a web search can check.
+pub fn build_extraction_prompt_with_web(skill: &Skill) -> (String, String) {
+    let system = format!(
+        "You extract checkable claims from a technical skill document. A claim is either a statement \
+that names a specific package, library, framework or runtime together with a specific version, or \
+another time-sensitive fact that may have changed (a recommended tool, a default, an API or command \
+name, a deprecation) that no package registry covers.\n\
+Reply with ONLY a JSON array (no prose). Each item: {{\"text\": the exact fragment of the document, \
+\"registry\": one of {}, {WEB}, \"subject\": the package name (for github-releases use owner/repo, for \
+endoflife.date use the product slug such as python; for {WEB} a short topic), \"stated_version\": the \
+version as written (for {WEB}: the key fact as a short phrase)}}.\n\
+Use {WEB} only for facts no listed registry can confirm. Skip opinions and anything not checkable. \
+If there is none, reply with [].",
+        REGISTRIES.join(", ")
+    );
+    let user = format!("Skill `{}`:\n\n{}", skill.name, skill.body);
+    (system, user)
+}
+
 fn numeric_parts(v: &str) -> Option<Vec<u64>> {
     let v = v.trim().trim_start_matches(['v', 'V']);
     let parts: Option<Vec<u64>> = v.split('.').map(|p| p.parse().ok()).collect();
@@ -100,6 +121,7 @@ pub fn verify_all(claims: &[Claim], sources: &[Box<dyn Source>]) -> Vec<(Claim, 
         .iter()
         .map(|c| {
             let verdict = match sources.iter().find(|s| s.name() == c.registry) {
+                None if c.registry == WEB => Verdict::Unverified { reason: web::WEB_NOT_CONFIGURED.into() },
                 None => Verdict::Unverified { reason: format!("no source configured for '{}'", c.registry) },
                 Some(src) => match src.lookup(&c.subject) {
                     Ok(Some(f)) => classify(c, &f),
@@ -208,6 +230,26 @@ mod tests {
             assert!(matches!(&out[i].1, Verdict::Unverified { reason } if !reason.is_empty()), "{i}: {:?}", out[i].1);
         }
         assert_eq!(out[0].0, claims[0], "claims come back in order, unmodified");
+    }
+
+    #[test]
+    fn plain_prompt_does_not_offer_web_but_the_web_prompt_does() {
+        let skill = Skill::new("rust-cli", "Build CLIs", "Use clap 3 for args.").unwrap();
+        let (system, _) = build_extraction_prompt(&skill);
+        assert!(!system.contains("\"web\"") && !system.contains(", web"), "{system}");
+        let (system, user) = build_extraction_prompt_with_web(&skill);
+        for r in REGISTRIES { assert!(system.contains(r), "system lacks {r}"); }
+        assert!(system.contains(WEB) && system.contains("extract") && system.contains("JSON"), "{system}");
+        assert!(system.contains("stated_version") && system.contains("short phrase"), "{system}");
+        assert!(user.contains("Use clap 3 for args."));
+    }
+
+    #[test]
+    fn verify_all_routes_web_claims_out_of_the_registry_path() {
+        let sources: Vec<Box<dyn Source>> = vec![Box::new(Fake { name: "crates.io", out: Ok(Some(finding("clap", "4"))) })];
+        let out = verify_all(&[claim(WEB, "python formatter", "black")], &sources);
+        let Verdict::Unverified { reason } = &out[0].1 else { panic!("{:?}", out[0].1) };
+        assert!(!reason.contains("no source configured") && reason.contains("web search"), "{reason}");
     }
 }
 

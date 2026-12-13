@@ -29,8 +29,23 @@ For outdated claims the LLM proposes a minimal edit of only that fragment.
   "Nothing to update: all checked claims are current or unverified" and writes nothing.
 
 `GITHUB_TOKEN` (shell or dotenv file) is optional; it only raises the GitHub API rate limit.
-Web search (Tavily) is planned and not implemented yet, so only registry-backed version
-claims are checked today.
+
+**Web search fallback (Tavily).** When `TAVILY_API_KEY` is set and not blank (shell or dotenv
+file; the shell wins), update mode also searches the web, but only for claims the registries
+cannot verify: registry claims that came back unverified, plus `web` claims (time-sensitive
+facts no registry covers, such as a recommended tool or a default; the LLM is allowed to
+extract those only when web search is on). Registry-verified claims are never searched.
+
+- Each search spends **1 Tavily credit**. At most 8 claims are searched per run; the rest stay
+  unverified with the reason "web search skipped: limit of 8 searches per run reached".
+- The LLM judges the claim using only the returned results. The evidence URL shown on the review
+  screen always comes from those search results: if the model cites any other URL, gives none,
+  or calls a claim outdated without the new value, the claim stays unverified. Search errors,
+  inconclusive results and bad replies also leave the claim unverified and untouched.
+- Without `TAVILY_API_KEY` nothing changes: no search is made and only registry-backed version
+  claims are checked, exactly as before.
+- `TAVILY_BASE_URL` (optional) replaces `https://api.tavily.com`, e.g. to point at a local mock
+  server for testing; it does nothing without the key.
 
 ## Check your setup: `skillgen check`
 
@@ -47,8 +62,8 @@ For each of `LLM_API_KEY` (required), `TAVILY_API_KEY` and `GITHUB_TOKEN` (optio
 
 - `status`: `set, from shell` (exported before skillgen started), `set, from dotenv file` (only
   present after loading the dotenv file in the current directory) or `unset`. A missing
-  `LLM_API_KEY` is a problem; missing optional keys are only `info` (Tavily web search is not
-  implemented yet).
+  `LLM_API_KEY` is a problem; missing optional keys are only `info` (`TAVILY_API_KEY` enables the
+  web search fallback of update mode).
 - `length`: number of characters of the value.
 - `expected prefix` (Tavily only): `ok` when the key starts with `tvly-`, otherwise `mismatch`.
 - `format`: `ok`, or one `PROBLEM:` line per issue: empty or only whitespace, leading or trailing
@@ -99,7 +114,7 @@ contains `api_key` is rejected.
 - `skillgen-export`: writes the Pi SKILL.md
 - `skillgen-llm`: client for the OpenAI-compatible LLM API gateway
 - `skillgen-research`: registry sources (crates.io, npm, PyPI, GitHub Releases, endoflife.date)
-- `skillgen-update`: claim extraction, verification, minimal patches, diff, update pipeline
+  and the Tavily web search client
+- `skillgen-update`: claim extraction, verification (registries, then web fallback), minimal
+  patches, diff, update pipeline
 - `skillgen-tui`: form, update flow state, prompt, reply parsing and the `skillgen` binary
-
-Web search as a source is planned (see `odd/tasks/skillgen.md`).
