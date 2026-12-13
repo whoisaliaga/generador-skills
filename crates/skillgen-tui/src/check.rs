@@ -10,14 +10,15 @@ pub const KEYS: [&str; 3] = ["LLM_API_KEY", "TAVILY_API_KEY", "GITHUB_TOKEN"];
 pub const DEFAULT_TAVILY_URL: &str = "https://api.tavily.com";
 pub const DEFAULT_GITHUB_URL: &str = "https://api.github.com";
 pub const LIVE_TIMEOUT: Duration = Duration::from_secs(8);
-pub const USAGE: &str = "usage:\n  skillgen                 start the interactive TUI\n  skillgen check           diagnose secrets and settings (never prints secret values)\n  skillgen check --live    also ask each service whether it accepts the key (spends 1 Tavily credit)";
+pub const USAGE: &str = "usage:\n  skillgen                 start the interactive TUI\n  skillgen check           diagnose secrets and settings (never prints secret values)\n  skillgen check --live    also ask each service whether it accepts the key (spends 1 Tavily credit)\n  skillgen lint <path>     lint a SKILL.md or skill folder (exit 0 ok/warnings, 1 errors, 2 usage/unreadable)";
 pub const TAVILY_NOTICE: &str = "Note: the Tavily live check runs one real search and spends 1 Tavily credit.";
 
 /// What the binary should do for the given arguments (program name excluded).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
     Tui,
     Check { live: bool },
+    Lint { path: String },
 }
 
 /// `Err` carries the usage text; the caller prints it and exits with 2.
@@ -26,6 +27,7 @@ pub fn parse_args(args: &[String]) -> Result<Cmd, &'static str> {
         [] => Ok(Cmd::Tui),
         ["check"] => Ok(Cmd::Check { live: false }),
         ["check", "--live"] => Ok(Cmd::Check { live: true }),
+        ["lint", path] => Ok(Cmd::Lint { path: path.to_string() }),
         _ => Err(USAGE),
     }
 }
@@ -497,6 +499,15 @@ mod tests {
         assert!(USAGE.contains("skillgen check --live"));
     }
 
+    #[test]
+    fn args_select_lint_with_exactly_one_path() {
+        assert_eq!(parse_args(&args(&["lint", "skills/a"])), Ok(Cmd::Lint { path: "skills/a".into() }));
+        for bad in [&["lint"][..], &["lint", "a", "b"]] {
+            assert_eq!(parse_args(&args(bad)), Err(USAGE));
+        }
+        assert!(USAGE.contains("skillgen lint <path>"));
+    }
+
     // ---- origin ----
 
     #[test]
@@ -598,7 +609,7 @@ mod tests {
 
     #[test]
     fn effective_settings_follow_env_then_toml_then_default() {
-        let file = FileConfig { out_dir: Some("/toml/out".into()), model: Some("toml-model".into()), base_url: None };
+        let file = FileConfig { out_dir: Some("/toml/out".into()), model: Some("toml-model".into()), base_url: None, ..Default::default() };
         let before = env(&[("LLM_API_MODEL", "shell-model")]);
         let after = env(&[("LLM_API_MODEL", "shell-model"), ("SKILLGEN_OUT_DIR", "/dotenv/out")]);
         let s = settings(&file, &look(&before), &look(&after));

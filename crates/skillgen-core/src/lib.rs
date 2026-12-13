@@ -1,5 +1,22 @@
 //! Core model for a Pi skill.
 
+pub mod lint;
+pub use lint::{estimate_tokens, lint, LintFinding, Severity};
+
+/// Frontmatter metadata written by `Skill::render_with` (Gentle Pi style guide, S9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Meta {
+    pub license: String,
+    pub author: String,
+    pub version: String,
+}
+
+impl Default for Meta {
+    fn default() -> Self {
+        Self { license: "Apache-2.0".into(), author: "skillgen".into(), version: "1.0".into() }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Skill {
     pub name: String,
@@ -76,13 +93,22 @@ impl Skill {
         Skill::new(name, description.unwrap_or_default(), body.trim())
     }
 
-    /// Render as a Pi SKILL.md: YAML frontmatter + markdown body.
+    /// Render as a Pi SKILL.md in the Gentle style with the default `Meta`.
     pub fn render(&self) -> String {
+        self.render_with(&Meta::default())
+    }
+
+    /// Render as a Pi SKILL.md: Gentle-style frontmatter (`name`, one-line quoted `description`,
+    /// `license`, `metadata.author`, quoted `metadata.version`) + markdown body.
+    pub fn render_with(&self, meta: &Meta) -> String {
         let desc = self.description.replace('\n', " ").replace('"', "\\\"");
         format!(
-            "---\nname: {}\ndescription: \"{}\"\n---\n\n{}\n",
+            "---\nname: {}\ndescription: \"{}\"\nlicense: {}\nmetadata:\n  author: {}\n  version: {}\n---\n\n{}\n",
             self.name,
             desc,
+            yaml_scalar(&meta.license),
+            yaml_scalar(&meta.author),
+            yaml_quoted(&meta.version),
             self.body.trim()
         )
     }
@@ -105,6 +131,21 @@ fn split_frontmatter(text: &str) -> Result<(String, String), SkillError> {
         .or_else(|| rest.strip_suffix("\n---").map(|r| (r.len(), rest.len())))
         .ok_or_else(|| SkillError::Malformed("frontmatter is not closed with `---`".into()))?;
     Ok((rest[..end.0].to_string(), rest[end.1..].to_string()))
+}
+
+/// A YAML-safe single-line scalar: plain when obviously safe, otherwise double-quoted.
+fn yaml_scalar(v: &str) -> String {
+    let v = v.replace(['\n', '\r'], " ");
+    let safe = !v.is_empty()
+        && v.trim() == v
+        && v.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && v.chars().all(|c| c.is_ascii_alphanumeric() || " .-_/+()@,".contains(c));
+    if safe { v } else { yaml_quoted(&v) }
+}
+
+fn yaml_quoted(v: &str) -> String {
+    let v = v.replace(['\n', '\r'], " ").replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{v}\"")
 }
 
 fn unquote(v: &str) -> String {
@@ -148,13 +189,32 @@ mod tests {
         assert!(matches!(splice_body("no frontmatter", "x"), Err(SkillError::Malformed(_))));
     }
 
+    // S9 intentionally changed the rendered format: license + metadata are now always written.
     #[test]
     fn renders_frontmatter_and_body() {
         let s = Skill::new("rust-cli", "Build Rust CLIs", "# Rust CLI\n\nUse clap.").unwrap();
         assert_eq!(
             s.render(),
-            "---\nname: rust-cli\ndescription: \"Build Rust CLIs\"\n---\n\n# Rust CLI\n\nUse clap.\n"
+            "---\nname: rust-cli\ndescription: \"Build Rust CLIs\"\nlicense: Apache-2.0\nmetadata:\n  author: skillgen\n  version: \"1.0\"\n---\n\n# Rust CLI\n\nUse clap.\n"
         );
+    }
+
+    #[test]
+    fn render_with_uses_given_meta_and_quotes_unsafe_values() {
+        let s = Skill::new("a", "d", "b").unwrap();
+        let meta = Meta { license: "MIT".into(), author: "Jane: \"JD\" Doe".into(), version: "2.1".into() };
+        assert_eq!(
+            s.render_with(&meta),
+            "---\nname: a\ndescription: \"d\"\nlicense: MIT\nmetadata:\n  author: \"Jane: \\\"JD\\\" Doe\"\n  version: \"2.1\"\n---\n\nb\n"
+        );
+        assert_eq!(Skill::parse(&s.render_with(&meta)).unwrap(), s);
+    }
+
+    #[test]
+    fn rendered_gentle_skill_passes_lint() {
+        let body = "## Activation Contract\n\na\n\n## Hard Rules\n\nb\n\n## Decision Gates\n\nc\n\n## Execution Steps\n\nd\n\n## Output Contract\n\ne\n\n## References\n\nf";
+        let s = Skill::new("rust-cli", "Trigger: rust cli. Builds CLIs.", body).unwrap();
+        assert_eq!(lint(&s.render(), Some("rust-cli")), vec![]);
     }
 
     #[test]

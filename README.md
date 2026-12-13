@@ -12,7 +12,31 @@ cargo run --bin skillgen
 The start screen offers `c` (create), `u` (update) and Esc/`q` (quit).
 
 **Create:** fill the form, press Enter to generate, review the preview, then `s` to save
-`<output dir>/<name>/SKILL.md` (`o` overwrites an existing one).
+`<output dir>/<name>/SKILL.md` (`o` overwrites an existing one). The preview runs the linter
+(see `skillgen lint` below) and shows `Lint: ok` or `Lint: N errors, M warnings` with the first
+findings. Warnings never block saving; with lint errors, `s`/`o` asks for a second key press
+(`y` saves, any other key cancels and writes nothing).
+
+### Output format (Gentle Pi style guide)
+
+Created skills follow the Gentle Pi skill style guide:
+
+```yaml
+---
+name: my-skill
+description: "Trigger: phrases users will say. What the skill does."
+license: Apache-2.0
+metadata:
+  author: skillgen
+  version: "1.0"
+---
+```
+
+The prompt asks the model for a one-line `Trigger: ...` description and a body with exactly
+these `## ` sections, in order: Activation Contract, Hard Rules, Decision Gates, Execution Steps,
+Output Contract, References, within about 450 tokens. The model may not comply; the preview lint
+shows when it did not. `license` and `author` come from `skillgen.toml` (defaults `Apache-2.0`
+and `skillgen`); `version` is always `"1.0"` for a new skill.
 
 **Update:** pick one of the skills in the output directory (↑↓ + Enter; a file that cannot be
 parsed is shown with its error). skillgen asks the LLM for the version claims in the skill
@@ -46,6 +70,8 @@ extract those only when web search is on). Registry-verified claims are never se
   claims are checked, exactly as before.
 - `TAVILY_BASE_URL` (optional) replaces `https://api.tavily.com`, e.g. to point at a local mock
   server for testing; it does nothing without the key.
+
+Severity rule: an ERROR is a violation of a hard limit written in the Gentle style guide or the Pi skills spec (invalid name, description over 1024 characters, over 1000 estimated tokens) or a skill Pi cannot load; Pi itself may still load some of them with a warning. Everything else is a WARNING.
 
 ## Check your setup: `skillgen check`
 
@@ -83,6 +109,46 @@ never printed.
 - Tavily: one real minimal search, which **spends 1 Tavily credit** (a notice is printed first).
 - GitHub: `GET https://api.github.com/rate_limit`.
 
+## Lint a skill: `skillgen lint <path>`
+
+```bash
+skillgen lint ~/.agents/skills/my-skill          # a skill folder (uses its SKILL.md)
+skillgen lint ~/.agents/skills/my-skill/SKILL.md # or the file itself
+```
+
+Prints one line per finding (`ERROR code: message` or `WARN code: message`, errors first), then
+`summary: N errors, M warnings, ~T tokens (estimate)`. Exit code: `0` no errors (warnings
+allowed), `1` at least one error, `2` usage error or unreadable file. It reads only that file (no
+dotenv file, no config, no network). The folder name used for `name-folder-mismatch` is the folder
+given, or the parent folder of a `SKILL.md`; other `.md` files skip that check.
+
+Token counts are an **estimate**: `ceil(characters / 4)` of the whole file, not a real tokenizer.
+
+| Code | Severity | Meaning |
+| --- | --- | --- |
+| `frontmatter-missing` | ERROR | file does not start with `---` frontmatter, or it is not closed (Pi does not load it) |
+| `name-invalid` | ERROR | `name` is not 1-64 lowercase letters, digits and single hyphens (no leading/trailing hyphen) |
+| `description-missing` | ERROR | no `description`, or it is empty (Pi does not load it) |
+| `description-too-long` | ERROR | `description` over 1024 characters |
+| `budget-hard` | ERROR | over ~1000 tokens (style guide hard max) |
+| `name-missing` | WARN | no `name`; Pi falls back to the folder name |
+| `name-folder-mismatch` | WARN | `name` differs from the skill folder |
+| `description-not-trigger` | WARN | `description` does not start with `Trigger:` |
+| `description-multiline` | WARN | `description` is a folded/block scalar or wraps over several lines |
+| `description-unquoted` | WARN | `description` is not a quoted string |
+| `license-missing` | WARN | no `license` |
+| `metadata-author-missing` | WARN | no `metadata.author` |
+| `metadata-version-missing` | WARN | no `metadata.version` |
+| `metadata-version-unquoted` | WARN | `metadata.version` is not a quoted string |
+| `section-missing` | WARN | one of the six required sections is missing (one finding per section) |
+| `section-order` | WARN | the required sections are out of order |
+| `section-keywords` | WARN | a `Keywords` section is present |
+| `budget-recommended` | WARN | over ~700 tokens (recommended max) |
+| `budget-target` | WARN | over ~450 tokens (target 180-450) |
+
+Headings count at any level and case-insensitively; headings inside code fences are ignored.
+The frontmatter is read line by line (no YAML library), so unusual YAML may be misread.
+
 ## Where skills are saved (and "export")
 
 Saving writes the final file, so exporting to Pi means saving straight into the folder Pi reads
@@ -92,7 +158,11 @@ skills from. Set it once in `skillgen.toml` (read from the current directory):
 out_dir = "/path/to/your/pi/skills"
 # model = "gpt-4o"
 # base_url = "https://api.llmapi.ai"
+# license = "Apache-2.0"   # frontmatter license of created skills
+# author = "skillgen"      # frontmatter metadata.author of created skills
 ```
+
+Unknown keys are rejected.
 
 Precedence: variables already exported in your shell > the dotenv file in the current directory >
 `skillgen.toml` > defaults (`./skills`, `gpt-4o`, `https://api.llmapi.ai`).
@@ -110,7 +180,7 @@ contains `api_key` is rejected.
 
 ## Layout
 
-- `skillgen-core`: skill model, name validation, SKILL.md rendering
+- `skillgen-core`: skill model, name validation, SKILL.md rendering, linter
 - `skillgen-export`: writes the Pi SKILL.md
 - `skillgen-llm`: client for the OpenAI-compatible LLM API gateway
 - `skillgen-research`: registry sources (crates.io, npm, PyPI, GitHub Releases, endoflife.date)

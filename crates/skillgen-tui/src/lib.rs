@@ -1,7 +1,10 @@
 //! Testable logic behind the `skillgen` TUI: form state, prompt building, reply parsing.
-use skillgen_core::{validate_name, Skill};
+use skillgen_core::{lint, validate_name, LintFinding, Meta, Severity, Skill};
+use skillgen_export::{save_text, ExportError};
+use std::path::{Path, PathBuf};
 
 pub mod check;
+pub mod lint_cmd;
 pub mod update;
 
 pub const DEFAULT_OUT_DIR: &str = "./skills";
@@ -18,9 +21,20 @@ pub struct FileConfig {
     pub out_dir: Option<String>,
     pub model: Option<String>,
     pub base_url: Option<String>,
+    /// Frontmatter `license` of created skills (default `Apache-2.0`).
+    pub license: Option<String>,
+    /// Frontmatter `metadata.author` of created skills (default `skillgen`).
+    pub author: Option<String>,
 }
 
 impl FileConfig {
+    /// Frontmatter metadata for created skills: file values, defaults when unset or blank.
+    pub fn meta(&self) -> Meta {
+        let pick = |v: &Option<String>| v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let d = Meta::default();
+        Meta { license: pick(&self.license).unwrap_or(d.license), author: pick(&self.author).unwrap_or(d.author), version: d.version }
+    }
+
     pub fn parse(text: &str) -> Result<Self, String> {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -28,13 +42,15 @@ impl FileConfig {
             out_dir: Option<String>,
             model: Option<String>,
             base_url: Option<String>,
+            license: Option<String>,
+            author: Option<String>,
         }
         let table: toml::Table = text.parse().map_err(|e| format!("invalid skillgen.toml: {e}"))?;
         if table.contains_key("api_key") {
             return Err("skillgen.toml must not contain the API key; set LLM_API_KEY in the environment".into());
         }
         let raw: Raw = table.try_into().map_err(|e| format!("invalid skillgen.toml: {e}"))?;
-        Ok(Self { out_dir: raw.out_dir, model: raw.model, base_url: raw.base_url })
+        Ok(Self { out_dir: raw.out_dir, model: raw.model, base_url: raw.base_url, license: raw.license, author: raw.author })
     }
 
     /// Missing file means defaults; an unreadable or invalid file is an error.
@@ -149,11 +165,20 @@ impl Default for Form {
 }
 
 pub fn build_prompt(p: &Prefs) -> (String, String) {
-    let system = "You write skills for the Pi coding agent. A skill is a focused, actionable \
-markdown guide that tells an agent when and how to do one kind of task.\n\
-Reply with exactly: a first line `DESCRIPTION: <one sentence saying what the skill does and when to \
-use it>`, a blank line, then the markdown body (no frontmatter, no code fence around the reply). \
-Prefer concrete rules, patterns and short examples over generic advice."
+    let system = "You write skills for the Pi coding agent. A skill is a runtime instruction contract \
+for an LLM: imperative rules that tell an agent when and how to do one kind of task, not a tutorial.\n\
+Reply with exactly: a first line `DESCRIPTION: Trigger: <comma-separated phrases users or agents will say>. \
+<What the skill does>.` written as ONE line, then a blank line, then the markdown body \
+(no frontmatter, no code fence around the reply).\n\
+The body must have exactly these six sections, in this order, each with a `## ` heading:\n\
+## Activation Contract (when to use the skill and when not to)\n\
+## Hard Rules\n\
+## Decision Gates (a compact `| Situation | Action |` table)\n\
+## Execution Steps\n\
+## Output Contract (what the agent must return)\n\
+## References\n\
+Keep the whole skill within about 450 tokens. Prefer bullets and tables over paragraphs. \
+Do not add a Keywords section. Do not invent policies or sources."
         .to_string();
     let stack = if p.stack.is_empty() { "not specified" } else { p.stack.as_str() };
     let user = format!(
@@ -161,6 +186,97 @@ Prefer concrete rules, patterns and short examples over generic advice."
         p.name, p.purpose, stack, p.level, p.language
     );
     (system, user)
+}
+
+/// What a key press on the create Preview asks the binary to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreviewAction {
+    None,
+    /// Write the file now.
+    Save { overwrite: bool },
+    /// Lint found errors: show this message and wait for `y`.
+    Confirm(String),
+    /// A pending save was cancelled.
+    Cancelled,
+}
+
+/// The create Preview: rendered SKILL.md, its lint findings and the save confirmation state.
+#[derive(Debug, Clone)]
+pub struct CreatePreview {
+    pub skill: Skill,
+    pub text: String,
+    pub findings: Vec<LintFinding>,
+    /// `Some(overwrite)` while a save with lint errors waits for `y`.
+    pub pending: Option<bool>,
+}
+
+impl CreatePreview {
+    pub fn new(skill: Skill, meta: &Meta) -> Self {
+        let text = skill.render_with(meta);
+        let findings = lint(&text, Some(&skill.name));
+        Self { skill, text, findings, pending: None }
+    }
+
+    pub fn errors(&self) -> usize {
+        self.findings.iter().filter(|f| f.severity == Severity::Error).count()
+    }
+
+    pub fn warnings(&self) -> usize {
+        self.findings.len() - self.errors()
+    }
+
+    /// `Lint: ok` or `Lint: N errors, M warnings`.
+    pub fn summary(&self) -> String {
+        if self.findings.is_empty() {
+            "Lint: ok".into()
+        } else {
+            format!("Lint: {} errors, {} warnings", self.errors(), self.warnings())
+        }
+    }
+
+    /// The first `max` findings as `ERROR|WARN code: message`.
+    pub fn finding_lines(&self, max: usize) -> Vec<String> {
+        self.findings.iter().take(max).map(finding_line).collect()
+    }
+
+    /// `s` saves, `o` overwrites; with lint errors both first ask for `y`. Any other key
+    /// cancels a pending save.
+    pub fn key(&mut self, c: char) -> PreviewAction {
+        if let Some(overwrite) = self.pending.take() {
+            return if c == 'y' { PreviewAction::Save { overwrite } } else { PreviewAction::Cancelled };
+        }
+        match c {
+            's' | 'o' => {
+                let overwrite = c == 'o';
+                if self.errors() == 0 {
+                    return PreviewAction::Save { overwrite };
+                }
+                self.pending = Some(overwrite);
+                PreviewAction::Confirm(format!(
+                    "{} lint errors (see above): press y to save anyway, any other key cancels",
+                    self.errors()
+                ))
+            }
+            _ => PreviewAction::None,
+        }
+    }
+}
+
+/// `ERROR|WARN code: message`, as printed by the preview and `skillgen lint`.
+pub fn finding_line(f: &LintFinding) -> String {
+    let sev = if f.severity == Severity::Error { "ERROR" } else { "WARN" };
+    format!("{sev} {}: {}", f.code, f.message)
+}
+
+/// Write the preview text to `<root>/<name>/SKILL.md` (same rules as `skillgen_export::export`).
+pub fn save_created(p: &CreatePreview, root: &Path, overwrite: bool) -> Result<PathBuf, ExportError> {
+    let path = root.join(&p.skill.name).join("SKILL.md");
+    if path.exists() && !overwrite {
+        return Err(ExportError::AlreadyExists(path));
+    }
+    std::fs::create_dir_all(path.parent().expect("path has a parent")).map_err(ExportError::Io)?;
+    save_text(&path, &p.text)?;
+    Ok(path)
 }
 
 pub fn parse_reply(name: &str, content: &str) -> Result<Skill, String> {
@@ -207,8 +323,87 @@ mod tests {
     #[test]
     fn file_config_parses_known_keys() {
         let c = FileConfig::parse("out_dir = \"/p/skills\"\nmodel = \"m\"\nbase_url = \"http://x\"\n").unwrap();
-        assert_eq!(c, FileConfig { out_dir: Some("/p/skills".into()), model: Some("m".into()), base_url: Some("http://x".into()) });
+        assert_eq!(c, FileConfig { out_dir: Some("/p/skills".into()), model: Some("m".into()), base_url: Some("http://x".into()), ..Default::default() });
         assert_eq!(FileConfig::parse("").unwrap(), FileConfig::default());
+    }
+
+    #[test]
+    fn file_config_license_and_author_feed_meta_with_defaults() {
+        let c = FileConfig::parse("license = \"MIT\"\nauthor = \"jane\"\n").unwrap();
+        assert_eq!((c.license.as_deref(), c.author.as_deref()), (Some("MIT"), Some("jane")));
+        assert_eq!(c.meta(), Meta { license: "MIT".into(), author: "jane".into(), version: "1.0".into() });
+        assert_eq!(FileConfig::default().meta(), Meta::default());
+        let blank = FileConfig { author: Some("  ".into()), ..Default::default() };
+        assert_eq!(blank.meta(), Meta::default());
+        assert!(FileConfig::parse("version = \"2\"").unwrap_err().contains("unknown field"));
+        assert!(FileConfig::parse("license = \"MIT\"\napi_key = \"k\"").unwrap_err().contains("LLM_API_KEY"));
+    }
+
+    const SIX: &str = "## Activation Contract\n\na\n\n## Hard Rules\n\nb\n\n## Decision Gates\n\nc\n\n## Execution Steps\n\nd\n\n## Output Contract\n\ne\n\n## References\n\nf";
+
+    fn preview(desc: &str, body: &str) -> CreatePreview {
+        CreatePreview::new(Skill::new("demo", desc, body).unwrap(), &Meta::default())
+    }
+
+    #[test]
+    fn preview_renders_with_meta_and_lints() {
+        let meta = Meta { license: "MIT".into(), author: "jane".into(), version: "1.0".into() };
+        let p = CreatePreview::new(Skill::new("demo", "Trigger: demo. Does it.", SIX).unwrap(), &meta);
+        assert_eq!(p.text, p.skill.render_with(&meta));
+        assert_eq!((p.errors(), p.warnings(), p.summary()), (0, 0, "Lint: ok".to_string()));
+        assert!(p.finding_lines(3).is_empty());
+    }
+
+    #[test]
+    fn preview_summarizes_findings() {
+        let p = preview("No trigger.", "# Title");
+        assert_eq!(p.summary(), format!("Lint: 0 errors, {} warnings", p.findings.len()));
+        assert_eq!(p.finding_lines(3).len(), 3);
+        assert_eq!(p.finding_lines(3)[0], "WARN description-not-trigger: description should start with `Trigger: {phrases}.`");
+        let big = preview("Trigger: t. d.", &format!("{SIX}\n{}", "x".repeat(5000)));
+        assert_eq!(big.summary(), "Lint: 1 errors, 0 warnings");
+        assert!(big.finding_lines(3)[0].starts_with("ERROR budget-hard: "));
+    }
+
+    #[test]
+    fn saving_with_warnings_only_is_immediate() {
+        let mut p = preview("No trigger.", SIX);
+        assert_eq!(p.key('s'), PreviewAction::Save { overwrite: false });
+        assert_eq!(p.key('o'), PreviewAction::Save { overwrite: true });
+        assert_eq!(p.key('y'), PreviewAction::None);
+    }
+
+    #[test]
+    fn saving_with_lint_errors_needs_a_second_key() {
+        let mut p = preview("Trigger: t. d.", &format!("{SIX}\n{}", "x".repeat(5000)));
+        match p.key('s') {
+            PreviewAction::Confirm(m) => assert!(m.contains("1 lint errors") && m.contains("press y"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(p.key('y'), PreviewAction::Save { overwrite: false });
+        assert_eq!(p.pending, None);
+        assert_eq!(p.key('y'), PreviewAction::None, "y alone does not save");
+        assert!(matches!(p.key('o'), PreviewAction::Confirm(_)));
+        assert_eq!(p.key('x'), PreviewAction::Cancelled);
+        assert_eq!(p.key('y'), PreviewAction::None);
+        assert!(matches!(p.key('o'), PreviewAction::Confirm(_)));
+        assert_eq!(p.key('y'), PreviewAction::Save { overwrite: true });
+    }
+
+    #[test]
+    fn save_created_writes_the_preview_text_and_respects_overwrite() {
+        let d = tempfile::tempdir().unwrap();
+        let p = preview("Trigger: t. d.", SIX);
+        let path = save_created(&p, d.path(), false).unwrap();
+        assert_eq!(path, d.path().join("demo").join("SKILL.md"));
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written, p.text);
+        assert!(written.contains("license: Apache-2.0\nmetadata:\n  author: skillgen\n  version: \"1.0\""));
+        assert!(matches!(save_created(&p, d.path(), false), Err(ExportError::AlreadyExists(_))));
+        let p2 = preview("Trigger: t. other.", SIX);
+        save_created(&p2, d.path(), true).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), p2.text);
+        assert!(!d.path().join("demo").join("SKILL.md.tmp").exists());
     }
 
     #[test]
@@ -297,6 +492,15 @@ mod tests {
         p.stack = "clap, tokio".into();
         let (system, user) = build_prompt(&p);
         assert!(system.contains("DESCRIPTION:"));
+        let mut at = 0;
+        for s in skillgen_core::lint::SECTIONS {
+            let i = system.find(&format!("## {s}")).unwrap_or_else(|| panic!("missing ## {s}"));
+            assert!(i > at, "{s} out of order");
+            at = i;
+        }
+        for needle in ["exactly these six sections", "450 tokens", "DESCRIPTION: Trigger: ", "ONE line", "Keywords"] {
+            assert!(system.contains(needle), "system prompt missing {needle:?}");
+        }
         for needle in ["rust-cli", "Build CLIs", "clap, tokio", "intermediate", "English"] {
             assert!(user.contains(needle), "missing {needle}");
         }

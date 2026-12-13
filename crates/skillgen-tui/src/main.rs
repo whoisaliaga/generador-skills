@@ -4,13 +4,13 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
-use skillgen_core::Skill;
-use skillgen_export::{export, ExportError};
+use skillgen_core::{estimate_tokens, Skill};
+use skillgen_export::ExportError;
 use skillgen_llm::{chat, Config, Usage};
 use skillgen_research::{CratesIo, EndOfLife, GitHubReleases, Npm, PyPi, Source, WebSearch};
 use skillgen_tui::update::{web_search_from_env, entry_row, item_row, start_choice, Effect, Key, Screen as UpdateScreen, StartChoice, UpdateFlow};
 use skillgen_tui::check;
-use skillgen_tui::{build_prompt, load_env_file, parse_reply, FileConfig, Form, Prefs};
+use skillgen_tui::{build_prompt, load_env_file, parse_reply, save_created, CreatePreview, FileConfig, Form, Prefs, PreviewAction};
 use skillgen_update::patch::DiffLine;
 use skillgen_update::{run_update_with_web, UpdateItem};
 use std::path::Path;
@@ -19,7 +19,7 @@ enum Screen {
     Start,
     Update(UpdateFlow),
     Form,
-    Preview { skill: Skill, prefs: Prefs, usage: Option<Usage>, scroll: u16 },
+    Preview { preview: Box<CreatePreview>, prefs: Prefs, usage: Option<Usage>, scroll: u16 },
 }
 
 struct App {
@@ -148,13 +148,31 @@ fn draw(f: &mut Frame, app: &App) {
             }
             f.render_widget(Paragraph::new("Tab/↑↓ move · Enter generate · Esc quit").style(Style::new().add_modifier(Modifier::DIM)), help);
         }
-        Screen::Preview { skill, usage, scroll, .. } => {
-            let tokens = usage.as_ref().map_or(String::new(), |u| format!(" · {} tokens", u.total_tokens));
-            let p = Paragraph::new(skill.render())
+        Screen::Preview { preview, usage, scroll, .. } => {
+            let tokens = usage.as_ref().map_or(String::new(), |u| format!(" · {} tokens used", u.total_tokens));
+            let mut lint_lines: Vec<Line> = vec![Line::from(Span::styled(
+                preview.summary(),
+                Style::new().fg(if preview.errors() > 0 { Color::Red } else if preview.warnings() > 0 { Color::Yellow } else { Color::Green }),
+            ))];
+            lint_lines.extend(preview.finding_lines(3).into_iter().map(|l| Line::from(format!("  {l}"))));
+            if preview.findings.len() > 3 {
+                lint_lines.push(Line::from(format!("  … {} more (run `skillgen lint` on the saved file)", preview.findings.len() - 3)));
+            }
+            if preview.errors() > 0 {
+                lint_lines.push(Line::from(Span::styled(
+                    "  Lint errors: saving needs a second confirmation (s/o, then y)",
+                    Style::new().fg(Color::Red),
+                )));
+            }
+            let [lint_area, text_area] =
+                Layout::vertical([Constraint::Length(lint_lines.len() as u16), Constraint::Min(3)]).areas(main);
+            f.render_widget(Paragraph::new(lint_lines), lint_area);
+            let title = format!("Preview: {} · ~{} tokens (estimate){}", preview.skill.name, estimate_tokens(&preview.text), tokens);
+            let p = Paragraph::new(preview.text.as_str())
                 .wrap(Wrap { trim: false })
                 .scroll((*scroll, 0))
-                .block(Block::default().borders(Borders::ALL).title(format!("Preview: {}{}", skill.name, tokens)));
-            f.render_widget(p, main);
+                .block(Block::default().borders(Borders::ALL).title(title));
+            f.render_widget(p, text_area);
             f.render_widget(Paragraph::new("↑↓ scroll · s save · o overwrite · Esc back · q quit").style(Style::new().add_modifier(Modifier::DIM)), help);
         }
     }
@@ -207,7 +225,8 @@ fn run(terminal: &mut DefaultTerminal, file: FileConfig) -> std::io::Result<()> 
                         match generate(&prefs, &app.file) {
                             Ok((skill, usage)) => {
                                 app.status.clear();
-                                app.screen = Screen::Preview { skill, prefs, usage, scroll: 0 };
+                                let preview = Box::new(CreatePreview::new(skill, &app.file.meta()));
+                                app.screen = Screen::Preview { preview, prefs, usage, scroll: 0 };
                             }
                             Err(e) => app.status = e,
                         }
@@ -215,21 +234,26 @@ fn run(terminal: &mut DefaultTerminal, file: FileConfig) -> std::io::Result<()> 
                 },
                 _ => {}
             },
-            Screen::Preview { skill, prefs, scroll, .. } => match key.code {
-                KeyCode::Char('q') => return Ok(()),
+            Screen::Preview { preview, prefs, scroll, .. } => match key.code {
+                KeyCode::Char('q') if preview.pending.is_none() => return Ok(()),
                 KeyCode::Esc => {
                     app.status.clear();
                     app.screen = Screen::Form;
                 }
                 KeyCode::Down => *scroll = scroll.saturating_add(1),
                 KeyCode::Up => *scroll = scroll.saturating_sub(1),
-                KeyCode::Char(c @ ('s' | 'o')) => {
-                    app.status = match export(skill, Path::new(&prefs.out_dir), c == 'o') {
-                        Ok(p) => format!("Saved {}", p.display()),
-                        Err(ExportError::AlreadyExists(p)) => format!("{} exists; press o to overwrite", p.display()),
-                        Err(e) => e.to_string(),
-                    };
-                }
+                KeyCode::Char(c) => match preview.key(c) {
+                    PreviewAction::None => {}
+                    PreviewAction::Confirm(msg) => app.status = msg,
+                    PreviewAction::Cancelled => app.status = "Save cancelled; nothing written".into(),
+                    PreviewAction::Save { overwrite } => {
+                        app.status = match save_created(preview, Path::new(&prefs.out_dir), overwrite) {
+                            Ok(p) => format!("Saved {}", p.display()),
+                            Err(ExportError::AlreadyExists(p)) => format!("{} exists; press o to overwrite", p.display()),
+                            Err(e) => e.to_string(),
+                        };
+                    }
+                },
                 _ => {}
             },
         }
@@ -269,6 +293,12 @@ fn main() -> std::io::Result<()> {
             std::process::exit(2);
         }
         Ok(check::Cmd::Check { live }) => run_check(live, Path::new(concat!(".", "env"))),
+        // Lint reads only the given file: no dotenv file, no config, no network.
+        Ok(check::Cmd::Lint { path }) => std::process::exit(skillgen_tui::lint_cmd::run(
+            Path::new(&path),
+            &mut std::io::stdout().lock(),
+            &mut std::io::stderr().lock(),
+        )),
         Ok(check::Cmd::Tui) => {}
     }
     if let Err(e) = load_env_file(std::path::Path::new(concat!(".", "env"))) {
