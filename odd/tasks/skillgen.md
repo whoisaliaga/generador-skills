@@ -10,6 +10,11 @@ Update mode and market research follow after the MVP.
 - S5: "Llamando a un LLM (API)" via LLM API gateway: OpenAI-compatible `POST {base_url}/v1/chat/completions`, `Authorization: Bearer $LLM_API_KEY`, default base_url `https://api.llmapi.ai`; model configurable; key only from env, never written to files.
 - S6: "Ambas" (docs oficiales + búsqueda web, con fuentes citadas) — post-MVP, `Source` trait.
 - S8: Update compares claims, not text: extract verifiable claims from the existing skill, check each against sources (registries first, web search second), classify as current / outdated (with corrected value and source URL) / unverified (left untouched), list missing market topics, apply minimal patches, and review each change with its source. Never invent a source.
+- S9: Adopt the Gentle Pi skill style guide (gentle-pi docs/skill-style-guide.md) as output format: frontmatter `name` (kebab-case, <=64, equals folder name), `description` one quoted physical line `Trigger: {phrases}. {What it does}.` (<=1024), `license`, `metadata.author`, `metadata.version`; body sections in order: Activation Contract, Hard Rules, Decision Gates, Execution Steps, Output Contract, References; token budget target 180-450, recommended max 700, hard max 1000.
+- S10: `skillgen check [--live]`: diagnostic that reports each of LLM_API_KEY, TAVILY_API_KEY, GITHUB_TOKEN as set/unset, origin (shell or dotenv file), length and format problems, never the value; `--live` asks each service whether it accepts the key (LLM API GET /v1/models, Tavily minimal search, GitHub /rate_limit); effective out_dir, model and base URL with their origin.
+- S11: `skillgen lint <path>`: validates Pi rules (name regex, <=64, <=1024, name equals folder) and the S9 rules.
+- S12: non-interactive subcommands `create`, `update <path> --yes`, `check`, `lint` so the Pi agent can call the tool from bash.
+- S13: default output folder `~/.agents/skills`, configurable via out_dir; after writing print a hint to run /reload; never write .atl/skill-registry.md (owned by the Gentle Shell extension).
 - S7: Update mode shows a diff and asks confirmation before writing — post-MVP.
 
 ## Tasks
@@ -23,7 +28,11 @@ Update mode and market research follow after the MVP.
 - T5b S8: claims: LLM extracts claims as JSON, verifier classifies current/outdated/unverified against sources — inline — commit: 2d49cb4
 - T5c S7,S8: minimal patch generation + line diff — inline — commit: 36bbfc9
 - T5d S3,S7: TUI update mode (pick existing skill, per-change accept/reject with source, confirm before write) — inline — commit: f4a2b27 (slice 1), 291c392 (slices 2-3)
+- T8 S10: `skillgen check [--live]` — worker — commit: pending
 - T5e S6: Tavily web search source (key `TAVILY_API_KEY`, user is registering) — inline — commit: pending
+
+- T9 S9,S11: Gentle-style output (prompt, render with license/metadata, validation) + `skillgen lint` — commit: pending
+- T10 S12,S13: non-interactive subcommands + default `~/.agents/skills` + /reload hint — commit: pending
 
 ## Log
 - L1: "Quier elaborar un proyecto para generar skills segun mis necesidades, debe ser en terminal (rust como base), que segun mi preferencia, me cree la skills o me actualice una skill segun el estado actual del mercado."
@@ -34,3 +43,4 @@ Update mode and market research follow after the MVP.
 - L6: User asked for a dotenv-style file to place skills, where skills are saved, and an export option. Creating dotenv files was blocked by the safety policy; user chose "Config sin dotenv" (skillgen.toml; the key stays in the LLM_API_KEY env var).
 - L7: "Docs oficiales y busqueda web. Qué me recomiendas para lo de cómo comparar una skills existente con lo nuevo? Y si empieza hacer los commit al repo que te pase" — pushed branch feat/skillgen-mvp; recommended claim-based comparison.
 - L8: "No tengo ninguna, existe una opción gratuita? Cual de las opciones de docs oficiales son las mejores?" then "Listo, mientras me registro con Tavily." — go ahead with T5 starting at registry sources (no key needed); Tavily later.
+- L9: After a proposal to integrate with Gentle Shell skills (adopt the Gentle style guide, `check`, `lint`, non-interactive subcommands, default ~/.agents/skills): "Si, adoptemos, y para lo siguiente si." — order: T8 check, T5e Tavily, T9 format+lint, T10 subcommands.
