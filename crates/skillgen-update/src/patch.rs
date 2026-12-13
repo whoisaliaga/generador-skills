@@ -18,14 +18,31 @@ pub enum DiffLine {
     Added(String),
 }
 
+/// The latest version written with the same number of components the author used
+/// ("3" + "4.6.10" -> "4", "v3.2" + "4.6.10" -> "v4.6"). Non-numeric input is returned as the full latest.
+pub fn at_precision(stated: &str, latest: &str) -> String {
+    let numeric = |v: &str| {
+        let t = v.trim().trim_start_matches(['v', 'V']);
+        let parts: Vec<&str> = t.split('.').collect();
+        parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())).then_some(parts.len())
+    };
+    let (Some(n), Some(_)) = (numeric(stated), numeric(latest)) else { return latest.to_string() };
+    let prefix: String = stated.trim().chars().take_while(|c| matches!(c, 'v' | 'V')).collect();
+    let body = latest.trim().trim_start_matches(['v', 'V']);
+    let kept: Vec<&str> = body.split('.').take(n).collect();
+    format!("{prefix}{}", kept.join("."))
+}
+
 pub fn build_patch_prompt(claim: &Claim, latest: &str, note: Option<&str>) -> (String, String) {
     let system = "You make minimal edits to a technical skill document. Given one fragment that states \
 an outdated version, rewrite ONLY that fragment so it matches the latest version. Change nothing else: \
 keep the wording, tone and formatting. Reply with only the new fragment, no quotes, no explanation."
         .to_string();
     let note = note.map(|n| format!("\nSource note: {n}")).unwrap_or_default();
+    let target = at_precision(&claim.stated_version, latest);
     let user = format!(
-        "Fragment: {}\nPackage: {} ({})\nStated version: {}\nLatest version: {latest}{note}",
+        "Fragment: {}\nPackage: {} ({})\nStated version: {}\nLatest version: {latest}\n\
+Write the new version with the same precision as the stated one: \"{target}\"{note}",
         claim.text, claim.subject, claim.registry, claim.stated_version
     );
     (system, user)
@@ -127,6 +144,24 @@ mod tests {
         for needle in ["Use clap 3 for args.", "4.6.10", "clap", "released 2026-01-02"] {
             assert!(user.contains(needle), "user prompt lacks {needle}");
         }
+    }
+
+    #[test]
+    fn at_precision_keeps_the_authors_number_of_components() {
+        assert_eq!(at_precision("3", "4.6.10"), "4");
+        assert_eq!(at_precision("3.2", "4.6.10"), "4.6");
+        assert_eq!(at_precision("v3", "4.6.10"), "v4");
+        assert_eq!(at_precision("3.2.1", "4.6.10"), "4.6.10");
+        assert_eq!(at_precision("3.2.1.0", "4.6.10"), "4.6.10");
+        assert_eq!(at_precision("latest", "1.0"), "1.0");
+        assert_eq!(at_precision("3", "release-9"), "release-9");
+    }
+
+    #[test]
+    fn patch_prompt_asks_for_the_same_precision_target() {
+        let (_, user) = build_patch_prompt(&claim(), "4.6.10", None);
+        assert!(user.contains("same precision") && user.contains("\"4\""), "{user}");
+        assert!(user.contains("4.6.10"), "full latest stays visible");
     }
 
     #[test]

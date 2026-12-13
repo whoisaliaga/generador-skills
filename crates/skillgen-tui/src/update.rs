@@ -101,19 +101,21 @@ pub fn entry_row(e: &Entry) -> String {
 pub fn item_row(item: &UpdateItem) -> String {
     let flag = if item.accepted && item.change.is_some() { "[x]" } else { "[ ]" };
     let c = &item.claim;
-    let rest = match &item.verdict {
+    // The source URL always sits on its own second line, so long claim text can never push it off screen.
+    let source = |url: &str| format!("\n      source: {url}");
+    let (rest, tail) = match &item.verdict {
         Verdict::Outdated { latest, source_url, .. } => {
-            let mut s = format!("{} -> {latest} · outdated · {source_url}", c.stated_version);
+            let mut tail = source(source_url);
             if item.change.is_none() {
                 let why = item.error.as_deref().unwrap_or("no change proposed");
-                s.push_str(&format!(" · no change: {why}"));
+                tail.push_str(&format!("\n      no change: {why}"));
             }
-            s
+            (format!("{} -> {latest} · outdated", c.stated_version), tail)
         }
-        Verdict::Current { source_url } => format!("{} · current · {source_url}", c.stated_version),
-        Verdict::Unverified { reason } => format!("{} · unverified: {reason}", c.stated_version),
+        Verdict::Current { source_url } => (format!("{} · current", c.stated_version), source(source_url)),
+        Verdict::Unverified { reason } => (format!("{} · unverified: {reason}", c.stated_version), String::new()),
     };
-    format!("{flag} {} ({}): {rest}", c.subject, c.registry)
+    format!("{flag} {} ({}): {rest}{tail}", c.subject, c.registry)
 }
 
 fn list_entries(dir: &Path) -> Result<Vec<Entry>, String> {
@@ -388,6 +390,32 @@ mod tests {
         it[0].change = None;
         it[0].error = Some("model down".into());
         assert!(item_row(&it[0]).contains("model down"));
+    }
+
+    trait IntoItem { fn into_item(self) -> UpdateItem; }
+    impl IntoItem for Verdict {
+        fn into_item(self) -> UpdateItem {
+            let mut it = items()[0].clone();
+            it.verdict = self;
+            it
+        }
+    }
+
+    #[test]
+    fn source_url_goes_on_its_own_line_so_long_claims_never_hide_it() {
+        let url = "https://example.test/a/very/long/path/to/the/evidence";
+        let mut it = items()[0].clone();
+        it.claim.subject = "Pi user skills directory".into();
+        it.claim.registry = "web".into();
+        it.claim.stated_version = "user skills only from ~/.pi/agent/skills ".repeat(4);
+        it.verdict = Verdict::Outdated { latest: "Pi loads user skills from two directories ".repeat(4), source_url: url.into(), note: None };
+        let row = item_row(&it);
+        let mut lines = row.lines();
+        let first = lines.next().unwrap();
+        assert!(first.starts_with("[x]") && first.contains("outdated") && !first.contains(url), "{row}");
+        assert_eq!(lines.next().unwrap().trim(), format!("source: {url}"), "{row}");
+        let cur = item_row(&Verdict::Current { source_url: url.into() }.into_item());
+        assert!(cur.lines().nth(1).unwrap().trim() == format!("source: {url}"), "{cur}");
     }
 
     #[test]
