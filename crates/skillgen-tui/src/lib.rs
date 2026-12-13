@@ -1,6 +1,7 @@
 //! Testable logic behind the `skillgen` TUI: form state, prompt building, reply parsing.
 use skillgen_core::{validate_name, Skill};
 
+pub mod check;
 pub mod update;
 
 pub const DEFAULT_OUT_DIR: &str = "./skills";

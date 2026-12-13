@@ -9,6 +9,7 @@ use skillgen_export::{export, ExportError};
 use skillgen_llm::{chat, Config, Usage};
 use skillgen_research::{CratesIo, EndOfLife, GitHubReleases, Npm, PyPi, Source};
 use skillgen_tui::update::{entry_row, item_row, start_choice, Effect, Key, Screen as UpdateScreen, StartChoice, UpdateFlow};
+use skillgen_tui::check;
 use skillgen_tui::{build_prompt, load_env_file, parse_reply, FileConfig, Form, Prefs};
 use skillgen_update::patch::DiffLine;
 use skillgen_update::{run_update, UpdateItem};
@@ -232,7 +233,41 @@ fn run(terminal: &mut DefaultTerminal, file: FileConfig) -> std::io::Result<()> 
     }
 }
 
+/// `skillgen check [--live]`: snapshot the environment before loading the dotenv file so each
+/// secret's origin (shell vs dotenv file) can be reported. Prints to stdout and exits; no TUI.
+fn run_check(live: bool, dotenv_path: &Path) -> ! {
+    let before: std::collections::HashMap<String, String> =
+        std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
+    let dotenv = if !dotenv_path.exists() {
+        check::Dotenv::NotFound
+    } else if load_env_file(dotenv_path).is_ok() {
+        check::Dotenv::Loaded
+    } else {
+        // The loader's error text may quote a line of the file, so it is not printed here.
+        check::Dotenv::Failed
+    };
+    let endpoints = check::Endpoints::default();
+    let code = check::run(
+        &|k| before.get(k).cloned(),
+        &|k| std::env::var(k).ok(),
+        dotenv,
+        Path::new("skillgen.toml"),
+        live.then_some(&endpoints),
+        &mut std::io::stdout().lock(),
+    );
+    std::process::exit(code)
+}
+
 fn main() -> std::io::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match check::parse_args(&args) {
+        Err(usage) => {
+            eprintln!("{usage}");
+            std::process::exit(2);
+        }
+        Ok(check::Cmd::Check { live }) => run_check(live, Path::new(concat!(".", "env"))),
+        Ok(check::Cmd::Tui) => {}
+    }
     if let Err(e) = load_env_file(std::path::Path::new(concat!(".", "env"))) {
         eprintln!("{e}");
         std::process::exit(2);

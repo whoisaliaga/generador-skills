@@ -32,6 +32,42 @@ For outdated claims the LLM proposes a minimal edit of only that fragment.
 Web search (Tavily) is planned and not implemented yet, so only registry-backed version
 claims are checked today.
 
+## Check your setup: `skillgen check`
+
+```bash
+skillgen check          # offline: no network call
+skillgen check --live   # also asks each service whether it accepts the key
+```
+
+`skillgen check` does not open the TUI: it prints a report and exits with code 0 when everything
+it checked is fine and 1 when there is at least one problem (unknown arguments print the usage and
+exit 2). It **never prints a secret value** or any part of it.
+
+For each of `LLM_API_KEY` (required), `TAVILY_API_KEY` and `GITHUB_TOKEN` (optional) it shows:
+
+- `status`: `set, from shell` (exported before skillgen started), `set, from dotenv file` (only
+  present after loading the dotenv file in the current directory) or `unset`. A missing
+  `LLM_API_KEY` is a problem; missing optional keys are only `info` (Tavily web search is not
+  implemented yet).
+- `length`: number of characters of the value.
+- `expected prefix` (Tavily only): `ok` when the key starts with `tvly-`, otherwise `mismatch`.
+- `format`: `ok`, or one `PROBLEM:` line per issue: empty or only whitespace, leading or trailing
+  whitespace, wrapped in quotes, contains a newline or carriage return, contains inner spaces.
+
+Then the settings: whether the dotenv file was loaded, whether `skillgen.toml` was found and
+parsed (its parse error is shown as a `PROBLEM:`), and the effective `out_dir`, `model` and
+`base_url` with the source that won (`env VAR (shell)`, `env VAR (dotenv file)`, `skillgen.toml`
+or `default`). The last line is the summary with the exit code.
+
+`--live` is opt-in; without it no connection is made. For every key that is set and well-formed it
+asks the service, with a short timeout, and prints `OK` or the HTTP status with a hint (401/403 =
+key rejected, 404 = wrong base URL, timeout/connection error = cannot reach). Response bodies are
+never printed.
+
+- LLM API: `GET {base_url}/v1/models` (no token cost).
+- Tavily: one real minimal search, which **spends 1 Tavily credit** (a notice is printed first).
+- GitHub: `GET https://api.github.com/rate_limit`.
+
 ## Where skills are saved (and "export")
 
 Saving writes the final file, so exporting to Pi means saving straight into the folder Pi reads
