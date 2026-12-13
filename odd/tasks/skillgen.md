@@ -17,6 +17,7 @@ Update mode and market research follow after the MVP.
 - T3 S5: `skillgen-llm` client (chat completions, usage parse, env key, config base_url/model) tested with a local mock server — inline — commit: d4b0963
 - T4 S2,S3: `skillgen-tui` create flow + `skillgen` binary — inline — commit: 65afeb5
 - T6 S4,S5: `skillgen.toml` config (out_dir, model, base_url; never the key); env vars override file — inline — commit: 8012c97
+- T7 S5: load dotenv file at startup, shell vars win — inline — commit: b01c9c7
 - T5 S6,S7: update mode + market research — post-MVP, not started
 
 ## Log
