@@ -4,8 +4,10 @@
 use skillgen_core::Skill;
 pub mod patch;
 pub mod pipeline;
+pub mod topics;
 pub mod web;
 pub use pipeline::{preview, run_update, run_update_with_web, UpdateItem};
+pub use topics::{build_topics_prompt, suggest_from_analysis, suggest_topics, TopicSuggestion, MAX_TOPICS};
 pub use web::{verify_with_web, MAX_WEB_CLAIMS, WEB};
 
 use skillgen_research::{Finding, Source};

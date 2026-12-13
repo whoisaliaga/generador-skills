@@ -8,7 +8,10 @@ use skillgen_core::{estimate_tokens, Skill};
 use skillgen_export::ExportError;
 use skillgen_llm::{chat, Config, Usage};
 use skillgen_research::{CratesIo, EndOfLife, GitHubReleases, Npm, PyPi, Source, WebSearch};
-use skillgen_tui::update::{web_search_from_env, entry_row, item_row, start_choice, Effect, Key, Screen as UpdateScreen, StartChoice, UpdateFlow};
+use skillgen_tui::update::{
+    entry_row, item_row, start_choice, topic_block, topics_for, topics_line, web_search_from_env, Effect, Key,
+    Screen as UpdateScreen, StartChoice, Topics, UpdateFlow,
+};
 use skillgen_tui::check;
 use skillgen_tui::{build_prompt, load_env_file, parse_reply, save_created, saved_status, CreatePreview, FileConfig, Form, Prefs, PreviewAction};
 use skillgen_update::patch::DiffLine;
@@ -52,6 +55,20 @@ fn analyze(skill: &Skill, file: &FileConfig) -> Result<Vec<UpdateItem>, String> 
     // fallback; without it the run is registry-only, exactly as before.
     let web = web_search_from_env(|k| std::env::var(k).ok());
     run_update_with_web(skill, ask, &sources, web.as_ref().map(|t| t as &dyn WebSearch))
+}
+
+/// LLM call with the config resolved lazily, so a missing key only fails when the LLM is needed.
+fn llm_ask(file: &FileConfig) -> impl Fn(&str, &str) -> Result<String, String> + '_ {
+    move |system: &str, user: &str| {
+        let cfg = Config::from_lookup(|k| file.lookup(k, |k| std::env::var(k).ok())).map_err(|e| e.to_string())?;
+        chat(&cfg, system, user).map(|r| r.content).map_err(|e| e.to_string())
+    }
+}
+
+/// Missing market topics for the review screen: Tavily (built as in update mode) is the only source.
+fn topics(skill: &Skill, file: &FileConfig) -> Topics {
+    let web = web_search_from_env(|k| std::env::var(k).ok());
+    topics_for(skill, web.as_ref().map(|t| t as &dyn WebSearch), llm_ask(file))
 }
 
 fn to_key(code: KeyCode) -> Key {
@@ -100,8 +117,22 @@ fn draw_update(f: &mut Frame, flow: &UpdateFlow, main: ratatui::layout::Rect, he
                     ListItem::new(item_row(i)).style(style)
                 })
                 .collect();
-            draw_list(f, main, format!("Review: {} ({} claims)", s.skill.name, s.items.len()), rows, s.selected);
-            hint(f, help, "↑↓ move · Space accept/reject · d/Enter diff · Esc back");
+            let [topics_area, list_area] = Layout::vertical([Constraint::Length(1), Constraint::Min(3)]).areas(main);
+            f.render_widget(Paragraph::new(topics_line(&s.topics)).style(Style::new().fg(Color::Magenta)), topics_area);
+            draw_list(f, list_area, format!("Review: {} ({} claims)", s.skill.name, s.items.len()), rows, s.selected);
+            hint(f, help, "↑↓ move · Space accept/reject · d/Enter diff · t topics · Esc back");
+        }
+        UpdateScreen::Topics { session, scroll } => {
+            let text = match &session.topics {
+                Topics::Found(v) => v.iter().map(topic_block).collect::<Vec<_>>().join("\n\n"),
+                other => topics_line(other),
+            };
+            let p = Paragraph::new(text)
+                .wrap(Wrap { trim: false })
+                .scroll((*scroll, 0))
+                .block(Block::default().borders(Borders::ALL).title(format!("Topics: {} (report only, never written)", session.skill.name)));
+            f.render_widget(p, main);
+            hint(f, help, "↑↓ scroll · Esc back");
         }
         UpdateScreen::Diff { session, diff, scroll, .. } => {
             let lines: Vec<Line> = diff
@@ -208,7 +239,7 @@ fn run(terminal: &mut DefaultTerminal, file: FileConfig) -> std::io::Result<()> 
                     terminal.draw(|f| draw(f, &app))?;
                     let Screen::Update(flow) = &mut app.screen else { unreachable!() };
                     let file = &app.file;
-                    flow.analyze(|skill| analyze(skill, file));
+                    flow.analyze(|skill| analyze(skill, file), |skill| topics(skill, file));
                 }
             },
             Screen::Form => match key.code {
@@ -329,6 +360,18 @@ fn main() -> std::io::Result<()> {
                 Path::new(&path),
                 yes,
                 |skill| analyze(skill, &file),
+                &mut std::io::stdout().lock(),
+                &mut std::io::stderr().lock(),
+            );
+            std::process::exit(code)
+        }
+        Ok(check::Cmd::Suggest { path }) => {
+            let file = load_cli_config();
+            let web = web_search_from_env(|k| std::env::var(k).ok());
+            let code = skillgen_tui::cli::suggest(
+                Path::new(&path),
+                web.as_ref().map(|t| t as &dyn WebSearch),
+                llm_ask(&file),
                 &mut std::io::stdout().lock(),
                 &mut std::io::stderr().lock(),
             );

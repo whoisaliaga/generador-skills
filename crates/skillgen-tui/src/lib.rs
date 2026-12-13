@@ -209,8 +209,10 @@ The body must have exactly these six sections, in this order, each with a `## ` 
 ## Execution Steps\n\
 ## Output Contract (what the agent must return)\n\
 ## References\n\
-Keep the whole skill within about 450 tokens. Prefer bullets and tables over paragraphs. \
-Do not add a Keywords section. Do not invent policies or sources."
+Length: aim for about 450 tokens and treat 600 tokens as a hard limit; a longer skill gets \
+rejected. Keep every section to 2-6 short lines, prefer bullets and tables over paragraphs, and \
+cut examples unless they carry a rule. Do not add a Keywords section. \
+Do not invent policies or sources."
         .to_string();
     let stack = if p.stack.is_empty() { "not specified" } else { p.stack.as_str() };
     let user = format!(
@@ -530,6 +532,15 @@ mod tests {
         assert_eq!(f.focus, OUT_DIR);
         f.next();
         assert_eq!(f.focus, NAME);
+    }
+
+    #[test]
+    fn prompt_states_a_hard_length_budget_not_just_a_target() {
+        let p = filled().prefs().unwrap();
+        let (system, _) = build_prompt(&p);
+        assert!(system.contains("hard limit"), "{system}");
+        assert!(system.contains("600"), "a concrete hard number is needed: {system}");
+        assert!(system.contains("450"), "the target stays: {system}");
     }
 
     #[test]

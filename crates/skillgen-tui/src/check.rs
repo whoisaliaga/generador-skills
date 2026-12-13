@@ -2,7 +2,7 @@
 //!
 //! Nothing in this module stores a secret value in a struct, so `Debug` output is safe too.
 //! Live checks read the key from the lookup only to build the `Authorization` header.
-use crate::cli::{parse_create, parse_update, CreateArgs};
+use crate::cli::{parse_create, parse_suggest, parse_update, CreateArgs};
 use crate::{default_out_dir, DefaultFrom, FileConfig};
 use std::path::Path;
 use std::time::Duration;
@@ -11,7 +11,7 @@ pub const KEYS: [&str; 3] = ["LLM_API_KEY", "TAVILY_API_KEY", "GITHUB_TOKEN"];
 pub const DEFAULT_TAVILY_URL: &str = "https://api.tavily.com";
 pub const DEFAULT_GITHUB_URL: &str = "https://api.github.com";
 pub const LIVE_TIMEOUT: Duration = Duration::from_secs(8);
-pub const USAGE: &str = "usage:\n  skillgen                 start the interactive TUI\n  skillgen check           diagnose secrets and settings (never prints secret values)\n  skillgen check --live    also ask each service whether it accepts the key (spends 1 Tavily credit)\n  skillgen lint <path>     lint a SKILL.md or skill folder (exit 0 ok/warnings, 1 errors, 2 usage/unreadable)\n  skillgen create --name <n> --purpose <text> [--stack <s>] [--level <l>] [--language <lang>]\n                  [--out <dir>] [--overwrite] [--dry-run]\n                           generate a skill without the TUI; never writes when lint finds errors\n                           (exit 0 written/dry run ok, 1 runtime failure, 2 usage/validation)\n  skillgen update <path> [--yes]\n                           check a SKILL.md or skill folder against the registries and show the diff;\n                           writes only with --yes (exit 0 ok, 1 runtime failure, 2 usage/unreadable)";
+pub const USAGE: &str = "usage:\n  skillgen                 start the interactive TUI\n  skillgen check           diagnose secrets and settings (never prints secret values)\n  skillgen check --live    also ask each service whether it accepts the key (spends 1 Tavily credit)\n  skillgen lint <path>     lint a SKILL.md or skill folder (exit 0 ok/warnings, 1 errors, 2 usage/unreadable)\n  skillgen create --name <n> --purpose <text> [--stack <s>] [--level <l>] [--language <lang>]\n                  [--out <dir>] [--overwrite] [--dry-run]\n                           generate a skill without the TUI; never writes when lint finds errors\n                           (exit 0 written/dry run ok, 1 runtime failure, 2 usage/validation)\n  skillgen update <path> [--yes]\n                           check a SKILL.md or skill folder against the registries and show the diff;\n                           writes only with --yes (exit 0 ok, 1 runtime failure, 2 usage/unreadable)\n  skillgen suggest <path>  report up to 5 topics the market covers and the skill does not, each with a\n                           search-result URL (needs TAVILY_API_KEY); never edits the skill\n                           (exit 0 ok, 1 runtime failure, 2 usage/unreadable)";
 pub const TAVILY_NOTICE: &str = "Note: the Tavily live check runs one real search and spends 1 Tavily credit.";
 
 /// What the binary should do for the given arguments (program name excluded).
@@ -22,6 +22,7 @@ pub enum Cmd {
     Lint { path: String },
     Create(CreateArgs),
     Update { path: String, yes: bool },
+    Suggest { path: String },
 }
 
 /// `Err` carries the usage text; the caller prints it and exits with 2.
@@ -33,6 +34,7 @@ pub fn parse_args(args: &[String]) -> Result<Cmd, &'static str> {
         ["lint", path] => Ok(Cmd::Lint { path: path.to_string() }),
         ["create", rest @ ..] => parse_create(rest).map(Cmd::Create).ok_or(USAGE),
         ["update", rest @ ..] => parse_update(rest).map(|(path, yes)| Cmd::Update { path, yes }).ok_or(USAGE),
+        ["suggest", rest @ ..] => parse_suggest(rest).map(|path| Cmd::Suggest { path }).ok_or(USAGE),
         _ => Err(USAGE),
     }
 }
@@ -540,6 +542,20 @@ mod tests {
         for needle in ["skillgen create --name <n> --purpose <text>", "--stack", "--level", "--language", "--out", "--overwrite", "--dry-run", "skillgen update <path> [--yes]"] {
             assert!(USAGE.contains(needle), "usage lacks {needle}");
         }
+    }
+
+    #[test]
+    fn args_select_suggest_with_exactly_one_path() {
+        assert_eq!(parse_args(&args(&["suggest", "s/a"])), Ok(Cmd::Suggest { path: "s/a".into() }));
+        for bad in [&["suggest"][..], &["suggest", "a", "b"], &["suggest", "a", "--yes"], &["suggest", "--yes"]] {
+            assert_eq!(parse_args(&args(bad)), Err(USAGE), "{bad:?}");
+        }
+        for needle in ["skillgen suggest <path>", "TAVILY_API_KEY", "never edits the skill"] {
+            assert!(USAGE.contains(needle), "usage lacks {needle}");
+        }
+        // The other subcommands keep parsing as before.
+        assert_eq!(parse_args(&args(&["update", "s/a", "--yes"])), Ok(Cmd::Update { path: "s/a".into(), yes: true }));
+        assert_eq!(parse_args(&args(&["lint", "s/a"])), Ok(Cmd::Lint { path: "s/a".into() }));
     }
 
     // ---- origin ----

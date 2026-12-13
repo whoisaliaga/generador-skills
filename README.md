@@ -81,7 +81,9 @@ its own).` skillgen never writes the skill registry file itself.
 ## Non-interactive: `skillgen create` and `skillgen update`
 
 Both run without the TUI so an agent (e.g. Pi from bash) can call them. They load the dotenv
-file and `skillgen.toml` like the TUI.
+file and `skillgen.toml` from the directory you run them in, exactly like the TUI: running
+`skillgen update /some/skill` from a folder without a dotenv file fails with
+`LLM_API_KEY is not set` (exit 1) unless the variables are exported in the shell.
 
 ```bash
 skillgen create --name my-skill --purpose "Review Rust error handling" \
@@ -117,6 +119,32 @@ pipeline as the TUI update mode (the five registries; Tavily web fallback only w
 - Nothing to update: it says so, writes nothing and exits 0.
 - Exit codes: `0` ok (dry run, nothing to update, written), `1` runtime failure (LLM/config error,
   malformed SKILL.md, write error), `2` usage error or unreadable path.
+
+## Missing market topics: `skillgen suggest <path>`
+
+```bash
+skillgen suggest ~/.agents/skills/my-skill   # or the SKILL.md itself
+```
+
+A **report only**: it lists topics the market treats as important that the skill does not cover
+yet. It **never edits or writes the skill** (or any other file); adding a topic is up to you.
+
+- Market input is **Tavily web search only** (one search, 1 Tavily credit) for
+  `"{name} {first 80 chars of description} best practices 2026"`; the LLM then compares the
+  results with the skill body. It needs `LLM_API_KEY` and `TAVILY_API_KEY`. Without
+  `TAVILY_API_KEY` it prints `suggest needs TAVILY_API_KEY (web search is the market source)` and
+  exits 1 without calling the LLM.
+- At most **5** suggestions. Each must cite a URL that is **exactly** one of the search results;
+  a suggestion citing any other page (or with no title or reason) is dropped, never shown.
+- Output per suggestion: `- <title>`, `  <why>`, `  source: <url>`; with none,
+  `No new topics found.`; then a count line such as `Suggestions: 2 topics`.
+- Exit codes: `0` ok (with or without suggestions), `1` runtime failure (no Tavily key, search or
+  LLM error, bad model reply, malformed SKILL.md), `2` usage error or unreadable path.
+
+In the TUI update mode the review screen shows the same count under its title once the analysis
+is done (`Topics: needs TAVILY_API_KEY` when no key is set). Press `t` to open a read-only
+**Topics** screen (title, why, `source: <url>` per suggestion; ↑↓ scroll, Esc back). Topics cannot
+be selected or accepted and are never written.
 
 Unknown subcommands or flags print the usage and exit 2.
 

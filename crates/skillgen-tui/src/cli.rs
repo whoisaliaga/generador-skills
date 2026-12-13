@@ -1,6 +1,8 @@
 //! Non-interactive `skillgen create` and `skillgen update` (S12), so an agent can call the tool
 //! from bash. `main.rs` only wires the real LLM `ask`, registry sources and web search.
-use crate::update::{item_row, NOTHING_TO_UPDATE};
+use crate::update::{item_row, topic_block, NOTHING_TO_UPDATE};
+use skillgen_research::WebSearch;
+use skillgen_update::{suggest_from_analysis, suggest_topics};
 use crate::{build_prompt, parse_reply, save_created, CreatePreview, FileConfig, Form, RELOAD_HINT};
 use crate::{LANGUAGE, LEVEL, NAME, PURPOSE, STACK};
 use skillgen_core::Skill;
@@ -66,6 +68,61 @@ pub fn parse_update(rest: &[&str]) -> Option<(String, bool)> {
         }
     }
     Some((path?, yes))
+}
+
+pub const SUGGEST_NEEDS_TAVILY: &str = "suggest needs TAVILY_API_KEY (web search is the market source)";
+pub const NO_NEW_TOPICS: &str = "No new topics found.";
+
+/// Exactly one `<path>` after `suggest`; flags are not accepted.
+pub fn parse_suggest(rest: &[&str]) -> Option<String> {
+    match rest {
+        [path] if !path.starts_with("--") => Some(path.to_string()),
+        _ => None,
+    }
+}
+
+/// `skillgen suggest <path>`: report missing market topics, each with a search-result URL.
+/// Never writes a file. Exit 0 ok (with or without suggestions), 1 runtime failure (no Tavily
+/// key, search/LLM error, malformed SKILL.md), 2 unreadable path.
+pub fn suggest(
+    path: &Path,
+    search: Option<&dyn WebSearch>,
+    ask: impl Fn(&str, &str) -> Result<String, String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let (file, _) = crate::lint_cmd::resolve(path);
+    let skill = match load_skill(&file) {
+        Ok((skill, _)) => skill,
+        Err(ExportError::Io(e)) => {
+            let _ = writeln!(err, "cannot read {}: {e}", file.display());
+            return 2;
+        }
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            return 1;
+        }
+    };
+    // Web search is the only market source: without it the LLM is never called.
+    let Some(search) = search else {
+        let _ = writeln!(err, "{SUGGEST_NEEDS_TAVILY}");
+        return 1;
+    };
+    let topics = match suggest_topics(&skill, search, ask) {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            return 1;
+        }
+    };
+    if topics.is_empty() {
+        let _ = writeln!(out, "{NO_NEW_TOPICS}");
+    }
+    for t in &topics {
+        let _ = writeln!(out, "{}", topic_block(t));
+    }
+    let _ = writeln!(out, "{}", suggest_from_analysis(topics.len()));
+    0
 }
 
 /// `skillgen create`: same prompt/parse/lint/render path as the TUI. Exit 0 written or dry run
@@ -563,6 +620,121 @@ mod tests {
         fn lookup(&self, subject: &str) -> Result<Option<Finding>, ResearchError> {
             Ok(Some(Finding { subject: subject.into(), latest: "4.6.10".into(), source_url: format!("https://crates.io/crates/{subject}"), note: None }))
         }
+    }
+
+    // ---- suggest ----
+
+    struct FakeWeb(Vec<skillgen_research::Hit>);
+    impl WebSearch for FakeWeb {
+        fn search(&self, _q: &str, _n: usize) -> Result<Vec<skillgen_research::Hit>, ResearchError> {
+            Ok(self.0.clone())
+        }
+    }
+    fn web() -> FakeWeb {
+        FakeWeb(vec![
+            skillgen_research::Hit { title: "Clap guide".into(), url: "https://hit.test/1".into(), content: "completions".into(), score: None },
+            skillgen_research::Hit { title: "Errors".into(), url: "https://hit.test/2".into(), content: "thiserror".into(), score: None },
+        ])
+    }
+    const TOPICS: &str = r#"[
+        {"title":"Shell completions","why":"users expect them","evidence_url":"https://hit.test/1"},
+        {"title":"Invented","why":"w","evidence_url":"https://made.up/page"},
+        {"title":"Typed errors","why":"libraries prefer thiserror","evidence_url":"https://hit.test/2"}
+    ]"#;
+
+    /// Every file under `dir` with its bytes, to prove a run wrote nothing.
+    fn snapshot(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() { stack.push(p.clone()); out.push((p, vec![])); } else { let b = std::fs::read(&p).unwrap(); out.push((p, b)); }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    fn run_suggest(path: &Path, search: Option<&dyn WebSearch>, reply: Result<&str, &str>) -> (i32, String, String, usize) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let calls = Cell::new(0);
+        let code = suggest(path, search, |_, _| { calls.set(calls.get() + 1); reply.map(str::to_string).map_err(str::to_string) }, &mut out, &mut err);
+        (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), calls.get())
+    }
+
+    #[test]
+    fn parse_suggest_takes_exactly_one_path() {
+        assert_eq!(parse_suggest(&["a/b"]), Some("a/b".into()));
+        for bad in [&[][..], &["a", "b"], &["--yes"], &["a", "--yes"]] {
+            assert_eq!(parse_suggest(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn suggest_without_tavily_exits_one_and_never_calls_the_llm() {
+        let (d, folder) = setup();
+        let before = snapshot(d.path());
+        let (code, out, err, calls) = run_suggest(&folder, None, Ok(TOPICS));
+        assert_eq!((code, out.as_str(), calls), (1, "", 0));
+        assert_eq!(err, format!("{SUGGEST_NEEDS_TAVILY}\n"));
+        assert_eq!(SUGGEST_NEEDS_TAVILY, "suggest needs TAVILY_API_KEY (web search is the market source)");
+        assert_eq!(snapshot(d.path()), before);
+    }
+
+    #[test]
+    fn suggest_prints_cited_topics_drops_invented_and_writes_nothing() {
+        let (d, folder) = setup();
+        let before = snapshot(d.path());
+        let w = web();
+        for path in [folder.clone(), folder.join("SKILL.md")] {
+            let (code, out, err, calls) = run_suggest(&path, Some(&w), Ok(TOPICS));
+            assert_eq!((code, err.as_str(), calls), (0, "", 1));
+            assert_eq!(
+                out,
+                "- Shell completions\n  users expect them\n  source: https://hit.test/1\n\
+                 - Typed errors\n  libraries prefer thiserror\n  source: https://hit.test/2\n\
+                 Suggestions: 2 topics\n"
+            );
+            assert!(!out.contains("made.up") && !out.contains("Invented"));
+        }
+        assert_eq!(snapshot(d.path()), before, "suggest never writes");
+    }
+
+    #[test]
+    fn suggest_with_no_topics_says_so_and_exits_zero() {
+        let (d, folder) = setup();
+        let before = snapshot(d.path());
+        let only_invented = r#"[{"title":"Invented","why":"w","evidence_url":"https://made.up/page"}]"#;
+        let (code, out, err, _) = run_suggest(&folder, Some(&web()), Ok(only_invented));
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(out, format!("{NO_NEW_TOPICS}\nSuggestions: none\n"));
+        assert_eq!(snapshot(d.path()), before);
+    }
+
+    #[test]
+    fn suggest_runtime_failures_exit_one_and_unreadable_path_exits_two() {
+        let (d, folder) = setup();
+        let before = snapshot(d.path());
+        let (code, out, err, _) = run_suggest(&folder, Some(&web()), Err("LLM_API_KEY is not set"));
+        assert_eq!((code, out.as_str()), (1, ""));
+        assert!(err.starts_with("error: ") && err.contains("LLM_API_KEY is not set"), "{err}");
+        let (code, _, err, _) = run_suggest(&folder, Some(&web()), Ok("not json"));
+        assert_eq!(code, 1, "{err}");
+        let (code, _, err, _) = run_suggest(&folder, Some(&FakeWeb(vec![])), Ok(TOPICS));
+        assert!(code == 1 && err.contains("no results"), "{err}");
+        let (code, out, err, calls) = run_suggest(&d.path().join("missing"), Some(&web()), Ok(TOPICS));
+        assert_eq!((code, out.as_str(), calls), (2, "", 0));
+        assert!(err.starts_with("cannot read "), "{err}");
+        // An unreadable path is a usage problem even without the key.
+        assert_eq!(run_suggest(&d.path().join("missing"), None, Ok(TOPICS)).0, 2);
+        let bad = d.path().join("bad");
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(bad.join("SKILL.md"), "no frontmatter").unwrap();
+        let before_bad = snapshot(d.path());
+        assert_eq!(run_suggest(&bad, Some(&web()), Ok(TOPICS)).0, 1);
+        assert_eq!(snapshot(d.path()), before_bad);
+        assert_ne!(before, before_bad);
     }
 
     #[test]
