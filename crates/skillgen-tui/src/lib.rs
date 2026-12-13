@@ -313,6 +313,37 @@ pub fn save_created(p: &CreatePreview, root: &Path, overwrite: bool) -> Result<P
     Ok(path)
 }
 
+/// Length in estimated tokens above which the reply is sent back once for shortening.
+pub const PROMPT_HARD_TOKENS: usize = 600;
+
+/// Ask for a skill, and if the reply is over `PROMPT_HARD_TOKENS`, ask once more to shorten it.
+/// The second reply wins only when it parses and is actually shorter; otherwise the first is kept.
+pub fn generate_skill(
+    prefs: &Prefs,
+    mut ask: impl FnMut(&str, &str) -> Result<String, String>,
+) -> Result<(Skill, Option<String>), String> {
+    let (system, user) = build_prompt(prefs);
+    let first = ask(&system, &user)?;
+    let skill = parse_reply(&prefs.name, &first)?;
+    let len = |x: &Skill| skillgen_core::lint::estimate_tokens(&x.render());
+    if len(&skill) <= PROMPT_HARD_TOKENS {
+        return Ok((skill, None));
+    }
+    let shorten = format!(
+        "That reply is about {} tokens; the hard limit is {PROMPT_HARD_TOKENS}. Rewrite it shorter: \
+keep all six sections and every hard rule, drop repetition, examples and long explanations. \
+Reply with the same format (DESCRIPTION line, blank line, body).",
+        len(&skill)
+    );
+    match ask(&system, &format!("{user}\n\n{shorten}")) {
+        Ok(second) => match parse_reply(&prefs.name, &second) {
+            Ok(shorter) if len(&shorter) < len(&skill) => Ok((shorter, Some(shorten))),
+            _ => Ok((skill, Some(shorten))),
+        },
+        Err(_) => Ok((skill, Some(shorten))),
+    }
+}
+
 pub fn parse_reply(name: &str, content: &str) -> Result<Skill, String> {
     let mut text = content.trim();
     if text.starts_with("```") {
@@ -532,6 +563,50 @@ mod tests {
         assert_eq!(f.focus, OUT_DIR);
         f.next();
         assert_eq!(f.focus, NAME);
+    }
+
+    fn long_reply() -> String {
+        format!("DESCRIPTION: Trigger: x. Does a thing.\n\n## Activation Contract\n\n{}", "rule\n\n".repeat(400))
+    }
+
+    #[test]
+    fn short_reply_is_accepted_without_a_second_call() {
+        let calls = std::cell::Cell::new(0);
+        let ask = |_: &str, _: &str| {
+            calls.set(calls.get() + 1);
+            Ok::<_, String>("DESCRIPTION: Trigger: x. Does a thing.\n\n## Hard Rules\n\n- Be brief.".into())
+        };
+        let (skill, note) = generate_skill(&filled().prefs().unwrap(), ask).unwrap();
+        assert_eq!(calls.get(), 1);
+        assert!(note.is_none());
+        assert_eq!(skill.description, "Trigger: x. Does a thing.");
+    }
+
+    #[test]
+    fn long_reply_is_shortened_once_and_the_shorter_skill_wins() {
+        let calls = std::cell::Cell::new(0);
+        let ask = |_: &str, user: &str| {
+            calls.set(calls.get() + 1);
+            if user.contains("the hard limit is 600.") { Ok("DESCRIPTION: Trigger: x. Terse.\n\n## Hard Rules\n\n- Short.".into()) } else { Ok(long_reply()) }
+        };
+        let (skill, note) = generate_skill(&filled().prefs().unwrap(), ask).unwrap();
+        assert_eq!(calls.get(), 2);
+        assert!(note.is_some());
+        assert_eq!(skill.description, "Trigger: x. Terse.");
+    }
+
+    #[test]
+    fn a_failed_or_longer_second_reply_keeps_the_first_and_never_fails() {
+        for second in [Err("boom".to_string()), Ok(long_reply() + "more\n")] {
+            let calls = std::cell::Cell::new(0);
+            let ask = |_: &str, _: &str| {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 { Ok(long_reply()) } else { second.clone() }
+            };
+            let (skill, note) = generate_skill(&filled().prefs().unwrap(), ask).unwrap();
+            assert_eq!(calls.get(), 2);
+            assert!(note.is_some() && skill.body.len() > 1000);
+        }
     }
 
     #[test]

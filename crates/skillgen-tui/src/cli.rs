@@ -3,7 +3,7 @@
 use crate::update::{item_row, topic_block, NOTHING_TO_UPDATE};
 use skillgen_research::WebSearch;
 use skillgen_update::{suggest_from_analysis, suggest_topics};
-use crate::{build_prompt, parse_reply, save_created, CreatePreview, FileConfig, Form, RELOAD_HINT};
+use crate::{generate_skill, save_created, CreatePreview, FileConfig, Form, RELOAD_HINT};
 use crate::{LANGUAGE, LEVEL, NAME, PURPOSE, STACK};
 use skillgen_core::Skill;
 use skillgen_export::{load_skill, save_text, ExportError};
@@ -131,7 +131,7 @@ pub fn create(
     args: &CreateArgs,
     file: &FileConfig,
     env: &dyn Fn(&str) -> Option<String>,
-    ask: impl FnOnce(&str, &str) -> Result<String, String>,
+    ask: impl Fn(&str, &str) -> Result<String, String>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
@@ -160,21 +160,16 @@ pub fn create(
         let _ = writeln!(err, "error: {} already exists; pass --overwrite to replace it", target.display());
         return 1;
     }
-    let (system, user) = build_prompt(&prefs);
-    let reply = match ask(&system, &user) {
-        Ok(r) => r,
-        Err(e) => {
-            let _ = writeln!(err, "error: {e}");
-            return 1;
-        }
-    };
-    let skill = match parse_reply(&prefs.name, &reply) {
-        Ok(s) => s,
+    let (skill, shortened) = match generate_skill(&prefs, &ask) {
+        Ok(x) => x,
         Err(e) => {
             let _ = writeln!(err, "error: cannot use the model reply: {e}");
             return 1;
         }
     };
+    if shortened.is_some() {
+        let _ = writeln!(err, "note: the first reply was over the token budget; asked once for a shorter version");
+    }
     let preview = CreatePreview::new(skill, &file.meta());
     if args.dry_run {
         // stdout carries only the SKILL.md, so it can be piped; the lint report goes to stderr.

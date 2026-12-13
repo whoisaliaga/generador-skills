@@ -36,6 +36,10 @@ Update mode and market research follow after the MVP.
 
 - T5g S8: quality fixes from the real run: patch keeps the author's version precision; review row puts the evidence URL on its own line — inline — commit: 6e4bc57
 
+- T5f S6,S8: `skillgen suggest <path>` + TUI `t` topics screen: market topics missing from a skill, each backed by a search-result URL, report only, never writes — worker — commit: 7c78c1f
+- T5h S9,S11: lint accepts section headings with trailing text (found by a real LLM run) — inline — commit: b8db0c6
+- T5i S9: create prompt states a 600-token hard limit and a reply over it is sent back once for shortening — inline — commit: pending
+
 ## Log
 - L1: "Quier elaborar un proyecto para generar skills segun mis necesidades, debe ser en terminal (rust como base), que segun mi preferencia, me cree la skills o me actualice una skill segun el estado actual del mercado."
 - L2: Answers: Multi-formato; Ambas; Llamando a un LLM (API); TUI interactiva (ratatui).
@@ -46,3 +50,4 @@ Update mode and market research follow after the MVP.
 - L7: "Docs oficiales y busqueda web. Qué me recomiendas para lo de cómo comparar una skills existente con lo nuevo? Y si empieza hacer los commit al repo que te pase" — pushed branch feat/skillgen-mvp; recommended claim-based comparison.
 - L8: "No tengo ninguna, existe una opción gratuita? Cual de las opciones de docs oficiales son las mejores?" then "Listo, mientras me registro con Tavily." — go ahead with T5 starting at registry sources (no key needed); Tavily later.
 - L9: After a proposal to integrate with Gentle Shell skills (adopt the Gentle style guide, `check`, `lint`, non-interactive subcommands, default ~/.agents/skills): "Si, adoptemos, y para lo siguiente si." — order: T8 check, T5e Tavily, T9 format+lint, T10 subcommands.
+- L10: "quiero que acabes todo y avisame cuando lo hayas hecho." — real LLM runs executed: create (format OK, ~670-690 tokens) and update (clap 3 -> clap 4, dry-run then --yes).

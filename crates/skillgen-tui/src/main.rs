@@ -13,7 +13,7 @@ use skillgen_tui::update::{
     Screen as UpdateScreen, StartChoice, Topics, UpdateFlow,
 };
 use skillgen_tui::check;
-use skillgen_tui::{build_prompt, load_env_file, parse_reply, save_created, saved_status, CreatePreview, FileConfig, Form, Prefs, PreviewAction};
+use skillgen_tui::{generate_skill, load_env_file, save_created, saved_status, CreatePreview, FileConfig, Form, Prefs, PreviewAction};
 use skillgen_update::patch::DiffLine;
 use skillgen_update::{run_update_with_web, UpdateItem};
 use std::path::Path;
@@ -34,10 +34,16 @@ struct App {
 
 fn generate(prefs: &Prefs, file: &FileConfig) -> Result<(Skill, Option<Usage>), String> {
     let cfg = Config::from_lookup(|k| file.lookup(k, |k| std::env::var(k).ok())).map_err(|e| e.to_string())?;
-    let (system, user) = build_prompt(prefs);
-    let reply = chat(&cfg, &system, &user).map_err(|e| e.to_string())?;
-    let skill = parse_reply(&prefs.name, &reply.content)?;
-    Ok((skill, reply.usage))
+    let mut usage = None;
+    let (skill, shortened) = generate_skill(prefs, |system, user| {
+        let reply = chat(&cfg, system, user).map_err(|e| e.to_string())?;
+        usage = reply.usage;
+        Ok(reply.content)
+    })?;
+    if shortened.is_some() {
+        eprintln!("note: the first reply was over the token budget; asked once for a shorter version");
+    }
+    Ok((skill, usage))
 }
 
 fn analyze(skill: &Skill, file: &FileConfig) -> Result<Vec<UpdateItem>, String> {
