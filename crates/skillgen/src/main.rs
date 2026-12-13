@@ -476,7 +476,7 @@ fn run(terminal: &mut DefaultTerminal, file: FileConfig) -> std::io::Result<()> 
 
 /// The user-level config directory for this machine, when one can be resolved.
 fn config_dir() -> Option<PathBuf> {
-    userconfig::user_config_dir(|k| std::env::var(k).ok())
+    userconfig::config_dir_once()
 }
 
 /// Loads the current-directory dotenv file and then the user credentials file; an unreadable or
@@ -577,6 +577,8 @@ fn load_cli_config() -> FileConfig {
 }
 
 fn main() -> std::io::Result<()> {
+    // Fix the config directory from the real environment before any dotenv file can change it.
+    let _ = config_dir();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // `--json` picks the JSON variant of the same command; exit codes are identical.
     use skillgen_tui::cli;

@@ -139,6 +139,16 @@ pub struct TomlChoice {
 
 /// `cwd_toml` if it exists, else `<config dir>/config.toml` if it exists, else defaults. The
 /// first existing file wins entirely: values are never merged across the two files.
+/// The user config directory, resolved ONCE per process from the real environment and then fixed.
+/// Every later caller gets the same answer even if a dotenv file loaded in between sets
+/// `SKILLGEN_CONFIG_DIR`, so credentials and `config.toml` always come from the same directory and
+/// a project-level file cannot redirect where the user's credentials are read from.
+pub fn config_dir_once() -> Option<PathBuf> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| user_config_dir(|k| std::env::var(k).ok()))
+        .clone()
+}
+
 pub fn choose_toml(cwd_toml: &Path, config_dir: Option<&Path>) -> TomlChoice {
     if cwd_toml.is_file() {
         return TomlChoice {
@@ -855,5 +865,18 @@ mod tests {
         assert_eq!(v["config_dir"], serde_json::Value::Null);
         assert!(v["error"].as_str().unwrap().contains(CONFIG_DIR_ENV));
         assert!(String::from_utf8(err).unwrap().contains(CONFIG_DIR_ENV));
+    }
+
+    #[test]
+    fn config_dir_is_resolved_once_and_survives_a_later_environment_change() {
+        let first = std::env::temp_dir().join("skillgen-once-first");
+        let second = std::env::temp_dir().join("skillgen-once-second");
+        std::env::set_var("SKILLGEN_CONFIG_DIR", &first);
+        assert_eq!(config_dir_once(), Some(first.clone()));
+        // A dotenv file loaded afterwards can set the variable in the process environment...
+        std::env::set_var("SKILLGEN_CONFIG_DIR", &second);
+        // ...but the resolved directory must not move.
+        assert_eq!(config_dir_once(), Some(first));
+        std::env::remove_var("SKILLGEN_CONFIG_DIR");
     }
 }
