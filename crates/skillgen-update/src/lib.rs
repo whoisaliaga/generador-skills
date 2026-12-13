@@ -7,13 +7,21 @@ pub mod pipeline;
 pub mod topics;
 pub mod web;
 pub use pipeline::{preview, run_update, run_update_with_web, UpdateItem};
-pub use topics::{build_topics_prompt, suggest_from_analysis, suggest_topics, TopicSuggestion, MAX_TOPICS};
+pub use topics::{
+    build_topics_prompt, suggest_from_analysis, suggest_topics, TopicSuggestion, MAX_TOPICS,
+};
 pub use web::{verify_with_web, MAX_WEB_CLAIMS, WEB};
 
 use skillgen_research::{Finding, Source};
 
 /// Registry names the LLM must use; they equal `Source::name()`.
-pub const REGISTRIES: [&str; 5] = ["crates.io", "npm", "pypi", "github-releases", "endoflife.date"];
+pub const REGISTRIES: [&str; 5] = [
+    "crates.io",
+    "npm",
+    "pypi",
+    "github-releases",
+    "endoflife.date",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Claim {
@@ -26,9 +34,17 @@ pub struct Claim {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    Current { source_url: String },
-    Outdated { latest: String, source_url: String, note: Option<String> },
-    Unverified { reason: String },
+    Current {
+        source_url: String,
+    },
+    Outdated {
+        latest: String,
+        source_url: String,
+        note: Option<String>,
+    },
+    Unverified {
+        reason: String,
+    },
 }
 
 /// System and user prompt asking for a JSON array of claims.
@@ -54,9 +70,15 @@ pub fn parse_claims(reply: &str) -> Result<Vec<Claim>, String> {
         text = text.split_once('\n').map_or("", |(_, rest)| rest);
         text = text.trim_end().strip_suffix("```").unwrap_or(text);
     }
-    let v: serde_json::Value = serde_json::from_str(text.trim()).map_err(|e| format!("claims reply is not JSON: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(text.trim()).map_err(|e| format!("claims reply is not JSON: {e}"))?;
     let items = v.as_array().ok_or("claims reply must be a JSON array")?;
-    let field = |i: &serde_json::Value, k: &str| i.get(k).and_then(|x| x.as_str()).map(|x| x.trim().to_string()).filter(|x| !x.is_empty());
+    let field = |i: &serde_json::Value, k: &str| {
+        i.get(k)
+            .and_then(|x| x.as_str())
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+    };
     Ok(items
         .iter()
         .filter_map(|i| {
@@ -104,15 +126,26 @@ fn numeric_parts(v: &str) -> Option<Vec<u64>> {
 }
 
 pub fn classify(claim: &Claim, finding: &Finding) -> Verdict {
-    let unverified = |reason: &str| Verdict::Unverified { reason: reason.to_string() };
-    let (Some(stated), Some(latest)) = (numeric_parts(&claim.stated_version), numeric_parts(&finding.latest)) else {
+    let unverified = |reason: &str| Verdict::Unverified {
+        reason: reason.to_string(),
+    };
+    let (Some(stated), Some(latest)) = (
+        numeric_parts(&claim.stated_version),
+        numeric_parts(&finding.latest),
+    ) else {
         return unverified("version is not numeric, cannot compare");
     };
     let n = stated.len().min(latest.len());
     if stated[..n] == latest[..n] && stated.len() <= latest.len() {
-        Verdict::Current { source_url: finding.source_url.clone() }
+        Verdict::Current {
+            source_url: finding.source_url.clone(),
+        }
     } else if stated[..n] < latest[..n] {
-        Verdict::Outdated { latest: finding.latest.clone(), source_url: finding.source_url.clone(), note: finding.note.clone() }
+        Verdict::Outdated {
+            latest: finding.latest.clone(),
+            source_url: finding.source_url.clone(),
+            note: finding.note.clone(),
+        }
     } else {
         unverified("stated version is newer than the latest known")
     }
@@ -123,12 +156,20 @@ pub fn verify_all(claims: &[Claim], sources: &[Box<dyn Source>]) -> Vec<(Claim, 
         .iter()
         .map(|c| {
             let verdict = match sources.iter().find(|s| s.name() == c.registry) {
-                None if c.registry == WEB => Verdict::Unverified { reason: web::WEB_NOT_CONFIGURED.into() },
-                None => Verdict::Unverified { reason: format!("no source configured for '{}'", c.registry) },
+                None if c.registry == WEB => Verdict::Unverified {
+                    reason: web::WEB_NOT_CONFIGURED.into(),
+                },
+                None => Verdict::Unverified {
+                    reason: format!("no source configured for '{}'", c.registry),
+                },
                 Some(src) => match src.lookup(&c.subject) {
                     Ok(Some(f)) => classify(c, &f),
-                    Ok(None) => Verdict::Unverified { reason: format!("{} does not know '{}'", src.name(), c.subject) },
-                    Err(e) => Verdict::Unverified { reason: format!("{} lookup failed: {e}", src.name()) },
+                    Ok(None) => Verdict::Unverified {
+                        reason: format!("{} does not know '{}'", src.name(), c.subject),
+                    },
+                    Err(e) => Verdict::Unverified {
+                        reason: format!("{} lookup failed: {e}", src.name()),
+                    },
                 },
             };
             (c.clone(), verdict)
@@ -138,7 +179,10 @@ pub fn verify_all(claims: &[Claim], sources: &[Box<dyn Source>]) -> Vec<(Claim, 
 
 #[cfg(test)]
 impl Claim {
-    fn tap_text(mut self, t: &str) -> Self { self.text = t.into(); self }
+    fn tap_text(mut self, t: &str) -> Self {
+        self.text = t.into();
+        self
+    }
 }
 
 #[cfg(test)]
@@ -147,17 +191,29 @@ mod tests {
     use skillgen_research::ResearchError;
 
     fn claim(registry: &str, subject: &str, v: &str) -> Claim {
-        Claim { text: format!("use {subject} {v}"), registry: registry.into(), subject: subject.into(), stated_version: v.into() }
+        Claim {
+            text: format!("use {subject} {v}"),
+            registry: registry.into(),
+            subject: subject.into(),
+            stated_version: v.into(),
+        }
     }
     fn finding(subject: &str, latest: &str) -> Finding {
-        Finding { subject: subject.into(), latest: latest.into(), source_url: format!("https://x/{subject}"), note: Some("n".into()) }
+        Finding {
+            subject: subject.into(),
+            latest: latest.into(),
+            source_url: format!("https://x/{subject}"),
+            note: Some("n".into()),
+        }
     }
 
     #[test]
     fn prompt_carries_skill_and_allowed_registries() {
         let skill = Skill::new("rust-cli", "Build CLIs", "Use clap 3 for args.").unwrap();
         let (system, user) = build_extraction_prompt(&skill);
-        for r in REGISTRIES { assert!(system.contains(r), "system lacks {r}"); }
+        for r in REGISTRIES {
+            assert!(system.contains(r), "system lacks {r}");
+        }
         assert!(system.contains("JSON"));
         assert!(user.contains("Use clap 3 for args."));
     }
@@ -165,7 +221,10 @@ mod tests {
     #[test]
     fn parses_claims_and_tolerates_fence() {
         let reply = "```json\n[{\"text\":\"use clap 3\",\"registry\":\"crates.io\",\"subject\":\"clap\",\"stated_version\":\"3\"}]\n```";
-        assert_eq!(parse_claims(reply).unwrap(), vec![claim("crates.io", "clap", "3").tap_text("use clap 3")]);
+        assert_eq!(
+            parse_claims(reply).unwrap(),
+            vec![claim("crates.io", "clap", "3").tap_text("use clap 3")]
+        );
     }
 
     #[test]
@@ -180,39 +239,81 @@ mod tests {
     #[test]
     fn extract_uses_the_injected_asker_and_propagates_its_error() {
         let skill = Skill::new("a", "d", "body").unwrap();
-        let ok = extract_claims(&skill, |_, _| Ok(r#"[{"text":"t","registry":"pypi","subject":"requests","stated_version":"2.0"}]"#.into())).unwrap();
+        let ok = extract_claims(&skill, |_, _| {
+            Ok(
+                r#"[{"text":"t","registry":"pypi","subject":"requests","stated_version":"2.0"}]"#
+                    .into(),
+            )
+        })
+        .unwrap();
         assert_eq!(ok.len(), 1);
-        assert_eq!(extract_claims(&skill, |_, _| Err("boom".into())).unwrap_err(), "boom");
+        assert_eq!(
+            extract_claims(&skill, |_, _| Err("boom".into())).unwrap_err(),
+            "boom"
+        );
     }
 
     #[test]
     fn classify_current_when_latest_starts_with_stated_precision() {
         let f = finding("clap", "4.6.10");
         for stated in ["4", "4.6", "4.6.10", "v4"] {
-            assert!(matches!(classify(&claim("crates.io", "clap", stated), &f), Verdict::Current { .. }), "{stated}");
+            assert!(
+                matches!(
+                    classify(&claim("crates.io", "clap", stated), &f),
+                    Verdict::Current { .. }
+                ),
+                "{stated}"
+            );
         }
     }
 
     #[test]
     fn classify_outdated_carries_latest_source_and_note() {
-        let v = classify(&claim("crates.io", "clap", "3.2"), &finding("clap", "4.6.10"));
-        assert_eq!(v, Verdict::Outdated { latest: "4.6.10".into(), source_url: "https://x/clap".into(), note: Some("n".into()) });
-        assert!(matches!(classify(&claim("npm", "react", "4.5"), &finding("react", "4.6.1")), Verdict::Outdated { .. }));
+        let v = classify(
+            &claim("crates.io", "clap", "3.2"),
+            &finding("clap", "4.6.10"),
+        );
+        assert_eq!(
+            v,
+            Verdict::Outdated {
+                latest: "4.6.10".into(),
+                source_url: "https://x/clap".into(),
+                note: Some("n".into())
+            }
+        );
+        assert!(matches!(
+            classify(&claim("npm", "react", "4.5"), &finding("react", "4.6.1")),
+            Verdict::Outdated { .. }
+        ));
     }
 
     #[test]
     fn classify_unverified_for_non_numeric_or_newer_than_latest() {
-        assert!(matches!(classify(&claim("npm", "r", "latest"), &finding("r", "1.0.0")), Verdict::Unverified { .. }));
-        assert!(matches!(classify(&claim("npm", "r", "2.0"), &finding("r", "1.9.0")), Verdict::Unverified { .. }));
+        assert!(matches!(
+            classify(&claim("npm", "r", "latest"), &finding("r", "1.0.0")),
+            Verdict::Unverified { .. }
+        ));
+        assert!(matches!(
+            classify(&claim("npm", "r", "2.0"), &finding("r", "1.9.0")),
+            Verdict::Unverified { .. }
+        ));
     }
 
-    struct Fake { name: &'static str, out: Result<Option<Finding>, u16> }
+    struct Fake {
+        name: &'static str,
+        out: Result<Option<Finding>, u16>,
+    }
     impl Source for Fake {
-        fn name(&self) -> &'static str { self.name }
+        fn name(&self) -> &'static str {
+            self.name
+        }
         fn lookup(&self, _s: &str) -> Result<Option<Finding>, ResearchError> {
             match &self.out {
                 Ok(f) => Ok(f.clone()),
-                Err(status) => Err(ResearchError::Http { status: *status, url: "u".into() }),
+                Err(status) => Err(ResearchError::Http {
+                    status: *status,
+                    url: "u".into(),
+                }),
             }
         }
     }
@@ -220,9 +321,18 @@ mod tests {
     #[test]
     fn verify_all_routes_by_registry_and_never_guesses() {
         let sources: Vec<Box<dyn Source>> = vec![
-            Box::new(Fake { name: "crates.io", out: Ok(Some(finding("clap", "4.6.10"))) }),
-            Box::new(Fake { name: "npm", out: Ok(None) }),
-            Box::new(Fake { name: "pypi", out: Err(503) }),
+            Box::new(Fake {
+                name: "crates.io",
+                out: Ok(Some(finding("clap", "4.6.10"))),
+            }),
+            Box::new(Fake {
+                name: "npm",
+                out: Ok(None),
+            }),
+            Box::new(Fake {
+                name: "pypi",
+                out: Err(503),
+            }),
         ];
         let claims = vec![
             claim("crates.io", "clap", "3"),
@@ -234,7 +344,11 @@ mod tests {
         assert_eq!(out.len(), 4);
         assert!(matches!(out[0].1, Verdict::Outdated { .. }));
         for (i, item) in out.iter().enumerate().skip(1) {
-            assert!(matches!(&item.1, Verdict::Unverified { reason } if !reason.is_empty()), "{i}: {:?}", item.1);
+            assert!(
+                matches!(&item.1, Verdict::Unverified { reason } if !reason.is_empty()),
+                "{i}: {:?}",
+                item.1
+            );
         }
         assert_eq!(out[0].0, claims[0], "claims come back in order, unmodified");
     }
@@ -243,19 +357,38 @@ mod tests {
     fn plain_prompt_does_not_offer_web_but_the_web_prompt_does() {
         let skill = Skill::new("rust-cli", "Build CLIs", "Use clap 3 for args.").unwrap();
         let (system, _) = build_extraction_prompt(&skill);
-        assert!(!system.contains("\"web\"") && !system.contains(", web"), "{system}");
+        assert!(
+            !system.contains("\"web\"") && !system.contains(", web"),
+            "{system}"
+        );
         let (system, user) = build_extraction_prompt_with_web(&skill);
-        for r in REGISTRIES { assert!(system.contains(r), "system lacks {r}"); }
-        assert!(system.contains(WEB) && system.contains("extract") && system.contains("JSON"), "{system}");
-        assert!(system.contains("stated_version") && system.contains("short phrase"), "{system}");
+        for r in REGISTRIES {
+            assert!(system.contains(r), "system lacks {r}");
+        }
+        assert!(
+            system.contains(WEB) && system.contains("extract") && system.contains("JSON"),
+            "{system}"
+        );
+        assert!(
+            system.contains("stated_version") && system.contains("short phrase"),
+            "{system}"
+        );
         assert!(user.contains("Use clap 3 for args."));
     }
 
     #[test]
     fn verify_all_routes_web_claims_out_of_the_registry_path() {
-        let sources: Vec<Box<dyn Source>> = vec![Box::new(Fake { name: "crates.io", out: Ok(Some(finding("clap", "4"))) })];
+        let sources: Vec<Box<dyn Source>> = vec![Box::new(Fake {
+            name: "crates.io",
+            out: Ok(Some(finding("clap", "4"))),
+        })];
         let out = verify_all(&[claim(WEB, "python formatter", "black")], &sources);
-        let Verdict::Unverified { reason } = &out[0].1 else { panic!("{:?}", out[0].1) };
-        assert!(!reason.contains("no source configured") && reason.contains("web search"), "{reason}");
+        let Verdict::Unverified { reason } = &out[0].1 else {
+            panic!("{:?}", out[0].1)
+        };
+        assert!(
+            !reason.contains("no source configured") && reason.contains("web search"),
+            "{reason}"
+        );
     }
 }

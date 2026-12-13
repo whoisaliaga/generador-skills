@@ -13,7 +13,11 @@ pub struct Meta {
 
 impl Default for Meta {
     fn default() -> Self {
-        Self { license: "Apache-2.0".into(), author: "skillgen".into(), version: "1.0".into() }
+        Self {
+            license: "Apache-2.0".into(),
+            author: "skillgen".into(),
+            version: "1.0".into(),
+        }
     }
 }
 
@@ -74,7 +78,11 @@ impl Skill {
         if description.trim().is_empty() {
             return Err(SkillError::EmptyDescription);
         }
-        Ok(Self { name, description: description.trim().to_string(), body: body.into() })
+        Ok(Self {
+            name,
+            description: description.trim().to_string(),
+            body: body.into(),
+        })
     }
 
     /// Parse a SKILL.md: YAML frontmatter with `name` and `description`, then the body.
@@ -124,7 +132,9 @@ pub fn splice_body(text: &str, new_body: &str) -> Result<String, SkillError> {
 /// Returns (frontmatter without the fences, body after the closing fence).
 fn split_frontmatter(text: &str) -> Result<(String, String), SkillError> {
     let t = text.replace("\r\n", "\n");
-    let rest = t.strip_prefix("---\n").ok_or_else(|| SkillError::Malformed("must start with `---`".into()))?;
+    let rest = t
+        .strip_prefix("---\n")
+        .ok_or_else(|| SkillError::Malformed("must start with `---`".into()))?;
     let end = rest
         .find("\n---\n")
         .map(|i| (i, i + 5))
@@ -139,12 +149,20 @@ fn yaml_scalar(v: &str) -> String {
     let safe = !v.is_empty()
         && v.trim() == v
         && v.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && v.chars().all(|c| c.is_ascii_alphanumeric() || " .-_/+()@,".contains(c));
-    if safe { v } else { yaml_quoted(&v) }
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || " .-_/+()@,".contains(c));
+    if safe {
+        v
+    } else {
+        yaml_quoted(&v)
+    }
 }
 
 fn yaml_quoted(v: &str) -> String {
-    let v = v.replace(['\n', '\r'], " ").replace('\\', "\\\\").replace('"', "\\\"");
+    let v = v
+        .replace(['\n', '\r'], " ")
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
     format!("\"{v}\"")
 }
 
@@ -167,26 +185,51 @@ mod tests {
 
     #[test]
     fn parse_accepts_unquoted_description_extra_keys_and_crlf() {
-        let t = "---\r\nname: a\r\nlicense: MIT\r\ndescription: Plain text here\r\n---\r\n\r\nBody\r\n";
+        let t =
+            "---\r\nname: a\r\nlicense: MIT\r\ndescription: Plain text here\r\n---\r\n\r\nBody\r\n";
         let s = Skill::parse(t).unwrap();
-        assert_eq!((s.name.as_str(), s.description.as_str(), s.body.as_str()), ("a", "Plain text here", "Body"));
+        assert_eq!(
+            (s.name.as_str(), s.description.as_str(), s.body.as_str()),
+            ("a", "Plain text here", "Body")
+        );
     }
 
     #[test]
     fn parse_rejects_malformed_documents() {
-        assert!(matches!(Skill::parse("# no frontmatter"), Err(SkillError::Malformed(_))));
-        assert!(matches!(Skill::parse("---\nname: a\n"), Err(SkillError::Malformed(_))));
-        assert!(matches!(Skill::parse("---\ndescription: d\n---\nb"), Err(SkillError::Malformed(_))));
-        assert!(matches!(Skill::parse("---\nname: a\n---\nb"), Err(SkillError::EmptyDescription)));
-        assert!(matches!(Skill::parse("---\nname: Bad Name\ndescription: d\n---\nb"), Err(SkillError::InvalidName(_))));
+        assert!(matches!(
+            Skill::parse("# no frontmatter"),
+            Err(SkillError::Malformed(_))
+        ));
+        assert!(matches!(
+            Skill::parse("---\nname: a\n"),
+            Err(SkillError::Malformed(_))
+        ));
+        assert!(matches!(
+            Skill::parse("---\ndescription: d\n---\nb"),
+            Err(SkillError::Malformed(_))
+        ));
+        assert!(matches!(
+            Skill::parse("---\nname: a\n---\nb"),
+            Err(SkillError::EmptyDescription)
+        ));
+        assert!(matches!(
+            Skill::parse("---\nname: Bad Name\ndescription: d\n---\nb"),
+            Err(SkillError::InvalidName(_))
+        ));
     }
 
     #[test]
     fn splice_body_keeps_frontmatter_untouched() {
         let t = "---\nname: a\nlicense: MIT\ndescription: >-\n  folded text\n---\n\nOld body\n";
         let out = splice_body(t, "New body").unwrap();
-        assert_eq!(out, "---\nname: a\nlicense: MIT\ndescription: >-\n  folded text\n---\n\nNew body\n");
-        assert!(matches!(splice_body("no frontmatter", "x"), Err(SkillError::Malformed(_))));
+        assert_eq!(
+            out,
+            "---\nname: a\nlicense: MIT\ndescription: >-\n  folded text\n---\n\nNew body\n"
+        );
+        assert!(matches!(
+            splice_body("no frontmatter", "x"),
+            Err(SkillError::Malformed(_))
+        ));
     }
 
     // S9 intentionally changed the rendered format: license + metadata are now always written.
@@ -202,7 +245,11 @@ mod tests {
     #[test]
     fn render_with_uses_given_meta_and_quotes_unsafe_values() {
         let s = Skill::new("a", "d", "b").unwrap();
-        let meta = Meta { license: "MIT".into(), author: "Jane: \"JD\" Doe".into(), version: "2.1".into() };
+        let meta = Meta {
+            license: "MIT".into(),
+            author: "Jane: \"JD\" Doe".into(),
+            version: "2.1".into(),
+        };
         assert_eq!(
             s.render_with(&meta),
             "---\nname: a\ndescription: \"d\"\nlicense: MIT\nmetadata:\n  author: \"Jane: \\\"JD\\\" Doe\"\n  version: \"2.1\"\n---\n\nb\n"
@@ -219,8 +266,21 @@ mod tests {
 
     #[test]
     fn rejects_invalid_names() {
-        for bad in ["", "Rust", "a--b", "-a", "a-", "a b", "a_b", &"x".repeat(65)] {
-            assert_eq!(validate_name(bad), Err(SkillError::InvalidName(bad.to_string())), "{bad}");
+        for bad in [
+            "",
+            "Rust",
+            "a--b",
+            "-a",
+            "a-",
+            "a b",
+            "a_b",
+            &"x".repeat(65),
+        ] {
+            assert_eq!(
+                validate_name(bad),
+                Err(SkillError::InvalidName(bad.to_string())),
+                "{bad}"
+            );
         }
     }
 
@@ -233,7 +293,10 @@ mod tests {
 
     #[test]
     fn rejects_blank_description() {
-        assert_eq!(Skill::new("a", "  \n", "b"), Err(SkillError::EmptyDescription));
+        assert_eq!(
+            Skill::new("a", "  \n", "b"),
+            Err(SkillError::EmptyDescription)
+        );
     }
 
     #[test]

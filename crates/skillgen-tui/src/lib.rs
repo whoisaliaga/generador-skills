@@ -5,13 +5,15 @@ use std::path::{Path, PathBuf};
 
 pub mod check;
 pub mod cli;
+pub mod json;
 pub mod lint_cmd;
 pub mod update;
 
 /// Default output folder when neither HOME nor USERPROFILE is set.
 pub const FALLBACK_OUT_DIR: &str = "./skills";
 /// Shown (or printed) after every successful write.
-pub const RELOAD_HINT: &str = "Run /reload in your Pi session to pick it up (the skill registry refreshes on its own).";
+pub const RELOAD_HINT: &str =
+    "Run /reload in your Pi session to pick it up (the skill registry refreshes on its own).";
 
 /// Where the default output folder came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +26,13 @@ pub enum DefaultFrom {
 /// `<HOME>/.agents/skills` (HOME, then USERPROFILE; blank counts as unset), else `./skills`.
 pub fn default_out_dir(env: impl Fn(&str) -> Option<String>) -> (String, DefaultFrom) {
     let non_blank = |k: &str| env(k).filter(|v| !v.trim().is_empty());
-    let skills = |base: String| Path::new(&base).join(".agents").join("skills").display().to_string();
+    let skills = |base: String| {
+        Path::new(&base)
+            .join(".agents")
+            .join("skills")
+            .display()
+            .to_string()
+    };
     if let Some(home) = non_blank("HOME") {
         (skills(home), DefaultFrom::Home)
     } else if let Some(profile) = non_blank("USERPROFILE") {
@@ -60,9 +68,18 @@ pub struct FileConfig {
 impl FileConfig {
     /// Frontmatter metadata for created skills: file values, defaults when unset or blank.
     pub fn meta(&self) -> Meta {
-        let pick = |v: &Option<String>| v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let pick = |v: &Option<String>| {
+            v.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
         let d = Meta::default();
-        Meta { license: pick(&self.license).unwrap_or(d.license), author: pick(&self.author).unwrap_or(d.author), version: d.version }
+        Meta {
+            license: pick(&self.license).unwrap_or(d.license),
+            author: pick(&self.author).unwrap_or(d.author),
+            version: d.version,
+        }
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -75,12 +92,25 @@ impl FileConfig {
             license: Option<String>,
             author: Option<String>,
         }
-        let table: toml::Table = text.parse().map_err(|e| format!("invalid skillgen.toml: {e}"))?;
+        let table: toml::Table = text
+            .parse()
+            .map_err(|e| format!("invalid skillgen.toml: {e}"))?;
         if table.contains_key("api_key") {
-            return Err("skillgen.toml must not contain the API key; set LLM_API_KEY in the environment".into());
+            return Err(
+                "skillgen.toml must not contain the API key; set LLM_API_KEY in the environment"
+                    .into(),
+            );
         }
-        let raw: Raw = table.try_into().map_err(|e| format!("invalid skillgen.toml: {e}"))?;
-        Ok(Self { out_dir: raw.out_dir, model: raw.model, base_url: raw.base_url, license: raw.license, author: raw.author })
+        let raw: Raw = table
+            .try_into()
+            .map_err(|e| format!("invalid skillgen.toml: {e}"))?;
+        Ok(Self {
+            out_dir: raw.out_dir,
+            model: raw.model,
+            base_url: raw.base_url,
+            license: raw.license,
+            author: raw.author,
+        })
     }
 
     /// Missing file means defaults; an unreadable or invalid file is an error.
@@ -95,7 +125,9 @@ impl FileConfig {
     /// Output directory for both flows: `SKILLGEN_OUT_DIR` > `out_dir` in the file >
     /// `default_out_dir` (`<HOME>/.agents/skills`). HOME/USERPROFILE come from `env` too.
     pub fn out_dir(&self, env: impl Fn(&str) -> Option<String>) -> String {
-        env("SKILLGEN_OUT_DIR").or_else(|| self.out_dir.clone()).unwrap_or_else(|| default_out_dir(env).0)
+        env("SKILLGEN_OUT_DIR")
+            .or_else(|| self.out_dir.clone())
+            .unwrap_or_else(|| default_out_dir(env).0)
     }
 
     /// Lookup for `skillgen_llm::Config::from_lookup`: environment wins over the file.
@@ -148,7 +180,10 @@ impl Form {
     }
 
     pub fn with_out_dir(out_dir: &str) -> Self {
-        let f = |label, value: &str| Field { label, value: value.to_string() };
+        let f = |label, value: &str| Field {
+            label,
+            value: value.to_string(),
+        };
         Self {
             fields: vec![
                 f("Skill name (kebab-case)", ""),
@@ -193,7 +228,9 @@ impl Form {
 }
 
 impl Default for Form {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 pub fn build_prompt(p: &Prefs) -> (String, String) {
@@ -214,7 +251,11 @@ rejected. Keep every section to 2-6 short lines, prefer bullets and tables over 
 cut examples unless they carry a rule. Do not add a Keywords section. \
 Do not invent policies or sources."
         .to_string();
-    let stack = if p.stack.is_empty() { "not specified" } else { p.stack.as_str() };
+    let stack = if p.stack.is_empty() {
+        "not specified"
+    } else {
+        p.stack.as_str()
+    };
     let user = format!(
         "Create the skill `{}`.\nPurpose: {}\nStack / technologies: {}\nReader level: {}\nWrite it in: {}",
         p.name, p.purpose, stack, p.level, p.language
@@ -227,7 +268,9 @@ Do not invent policies or sources."
 pub enum PreviewAction {
     None,
     /// Write the file now.
-    Save { overwrite: bool },
+    Save {
+        overwrite: bool,
+    },
     /// Lint found errors: show this message and wait for `y`.
     Confirm(String),
     /// A pending save was cancelled.
@@ -248,11 +291,19 @@ impl CreatePreview {
     pub fn new(skill: Skill, meta: &Meta) -> Self {
         let text = skill.render_with(meta);
         let findings = lint(&text, Some(&skill.name));
-        Self { skill, text, findings, pending: None }
+        Self {
+            skill,
+            text,
+            findings,
+            pending: None,
+        }
     }
 
     pub fn errors(&self) -> usize {
-        self.findings.iter().filter(|f| f.severity == Severity::Error).count()
+        self.findings
+            .iter()
+            .filter(|f| f.severity == Severity::Error)
+            .count()
     }
 
     pub fn warnings(&self) -> usize {
@@ -264,7 +315,11 @@ impl CreatePreview {
         if self.findings.is_empty() {
             "Lint: ok".into()
         } else {
-            format!("Lint: {} errors, {} warnings", self.errors(), self.warnings())
+            format!(
+                "Lint: {} errors, {} warnings",
+                self.errors(),
+                self.warnings()
+            )
         }
     }
 
@@ -277,7 +332,11 @@ impl CreatePreview {
     /// cancels a pending save.
     pub fn key(&mut self, c: char) -> PreviewAction {
         if let Some(overwrite) = self.pending.take() {
-            return if c == 'y' { PreviewAction::Save { overwrite } } else { PreviewAction::Cancelled };
+            return if c == 'y' {
+                PreviewAction::Save { overwrite }
+            } else {
+                PreviewAction::Cancelled
+            };
         }
         match c {
             's' | 'o' => {
@@ -298,12 +357,20 @@ impl CreatePreview {
 
 /// `ERROR|WARN code: message`, as printed by the preview and `skillgen lint`.
 pub fn finding_line(f: &LintFinding) -> String {
-    let sev = if f.severity == Severity::Error { "ERROR" } else { "WARN" };
+    let sev = if f.severity == Severity::Error {
+        "ERROR"
+    } else {
+        "WARN"
+    };
     format!("{sev} {}: {}", f.code, f.message)
 }
 
 /// Write the preview text to `<root>/<name>/SKILL.md` (same rules as `skillgen_export::export`).
-pub fn save_created(p: &CreatePreview, root: &Path, overwrite: bool) -> Result<PathBuf, ExportError> {
+pub fn save_created(
+    p: &CreatePreview,
+    root: &Path,
+    overwrite: bool,
+) -> Result<PathBuf, ExportError> {
     let path = root.join(&p.skill.name).join("SKILL.md");
     if path.exists() && !overwrite {
         return Err(ExportError::AlreadyExists(path));
@@ -367,41 +434,81 @@ mod tests {
 
     fn filled() -> Form {
         let mut f = Form::with_out_dir("/o/skills");
-        for c in "rust-cli".chars() { f.type_char(c); }
+        for c in "rust-cli".chars() {
+            f.type_char(c);
+        }
         f.next();
-        for c in " Build CLIs ".chars() { f.type_char(c); }
+        for c in " Build CLIs ".chars() {
+            f.type_char(c);
+        }
         f
     }
 
     #[test]
     fn typing_and_backspace_edit_only_the_focused_field() {
         let mut f = Form::new();
-        f.type_char('a'); f.type_char('b'); f.backspace();
+        f.type_char('a');
+        f.type_char('b');
+        f.backspace();
         assert_eq!(f.fields[NAME].value, "a");
         f.next();
         f.type_char('x');
-        assert_eq!((f.fields[NAME].value.as_str(), f.fields[PURPOSE].value.as_str()), ("a", "x"));
-        f.backspace(); f.backspace(); // extra backspace on empty must not panic
+        assert_eq!(
+            (
+                f.fields[NAME].value.as_str(),
+                f.fields[PURPOSE].value.as_str()
+            ),
+            ("a", "x")
+        );
+        f.backspace();
+        f.backspace(); // extra backspace on empty must not panic
         assert_eq!(f.fields[PURPOSE].value, "");
     }
 
     #[test]
     fn file_config_parses_known_keys() {
-        let c = FileConfig::parse("out_dir = \"/p/skills\"\nmodel = \"m\"\nbase_url = \"http://x\"\n").unwrap();
-        assert_eq!(c, FileConfig { out_dir: Some("/p/skills".into()), model: Some("m".into()), base_url: Some("http://x".into()), ..Default::default() });
+        let c =
+            FileConfig::parse("out_dir = \"/p/skills\"\nmodel = \"m\"\nbase_url = \"http://x\"\n")
+                .unwrap();
+        assert_eq!(
+            c,
+            FileConfig {
+                out_dir: Some("/p/skills".into()),
+                model: Some("m".into()),
+                base_url: Some("http://x".into()),
+                ..Default::default()
+            }
+        );
         assert_eq!(FileConfig::parse("").unwrap(), FileConfig::default());
     }
 
     #[test]
     fn file_config_license_and_author_feed_meta_with_defaults() {
         let c = FileConfig::parse("license = \"MIT\"\nauthor = \"jane\"\n").unwrap();
-        assert_eq!((c.license.as_deref(), c.author.as_deref()), (Some("MIT"), Some("jane")));
-        assert_eq!(c.meta(), Meta { license: "MIT".into(), author: "jane".into(), version: "1.0".into() });
+        assert_eq!(
+            (c.license.as_deref(), c.author.as_deref()),
+            (Some("MIT"), Some("jane"))
+        );
+        assert_eq!(
+            c.meta(),
+            Meta {
+                license: "MIT".into(),
+                author: "jane".into(),
+                version: "1.0".into()
+            }
+        );
         assert_eq!(FileConfig::default().meta(), Meta::default());
-        let blank = FileConfig { author: Some("  ".into()), ..Default::default() };
+        let blank = FileConfig {
+            author: Some("  ".into()),
+            ..Default::default()
+        };
         assert_eq!(blank.meta(), Meta::default());
-        assert!(FileConfig::parse("version = \"2\"").unwrap_err().contains("unknown field"));
-        assert!(FileConfig::parse("license = \"MIT\"\napi_key = \"k\"").unwrap_err().contains("LLM_API_KEY"));
+        assert!(FileConfig::parse("version = \"2\"")
+            .unwrap_err()
+            .contains("unknown field"));
+        assert!(FileConfig::parse("license = \"MIT\"\napi_key = \"k\"")
+            .unwrap_err()
+            .contains("LLM_API_KEY"));
     }
 
     const SIX: &str = "## Activation Contract\n\na\n\n## Hard Rules\n\nb\n\n## Decision Gates\n\nc\n\n## Execution Steps\n\nd\n\n## Output Contract\n\ne\n\n## References\n\nf";
@@ -412,19 +519,35 @@ mod tests {
 
     #[test]
     fn preview_renders_with_meta_and_lints() {
-        let meta = Meta { license: "MIT".into(), author: "jane".into(), version: "1.0".into() };
-        let p = CreatePreview::new(Skill::new("demo", "Trigger: demo. Does it.", SIX).unwrap(), &meta);
+        let meta = Meta {
+            license: "MIT".into(),
+            author: "jane".into(),
+            version: "1.0".into(),
+        };
+        let p = CreatePreview::new(
+            Skill::new("demo", "Trigger: demo. Does it.", SIX).unwrap(),
+            &meta,
+        );
         assert_eq!(p.text, p.skill.render_with(&meta));
-        assert_eq!((p.errors(), p.warnings(), p.summary()), (0, 0, "Lint: ok".to_string()));
+        assert_eq!(
+            (p.errors(), p.warnings(), p.summary()),
+            (0, 0, "Lint: ok".to_string())
+        );
         assert!(p.finding_lines(3).is_empty());
     }
 
     #[test]
     fn preview_summarizes_findings() {
         let p = preview("No trigger.", "# Title");
-        assert_eq!(p.summary(), format!("Lint: 0 errors, {} warnings", p.findings.len()));
+        assert_eq!(
+            p.summary(),
+            format!("Lint: 0 errors, {} warnings", p.findings.len())
+        );
         assert_eq!(p.finding_lines(3).len(), 3);
-        assert_eq!(p.finding_lines(3)[0], "WARN description-not-trigger: description should start with `Trigger: {phrases}.`");
+        assert_eq!(
+            p.finding_lines(3)[0],
+            "WARN description-not-trigger: description should start with `Trigger: {phrases}.`"
+        );
         let big = preview("Trigger: t. d.", &format!("{SIX}\n{}", "x".repeat(5000)));
         assert_eq!(big.summary(), "Lint: 1 errors, 0 warnings");
         assert!(big.finding_lines(3)[0].starts_with("ERROR budget-hard: "));
@@ -442,7 +565,9 @@ mod tests {
     fn saving_with_lint_errors_needs_a_second_key() {
         let mut p = preview("Trigger: t. d.", &format!("{SIX}\n{}", "x".repeat(5000)));
         match p.key('s') {
-            PreviewAction::Confirm(m) => assert!(m.contains("1 lint errors") && m.contains("press y"), "{m}"),
+            PreviewAction::Confirm(m) => {
+                assert!(m.contains("1 lint errors") && m.contains("press y"), "{m}")
+            }
             other => panic!("{other:?}"),
         }
         assert_eq!(p.key('y'), PreviewAction::Save { overwrite: false });
@@ -463,8 +588,12 @@ mod tests {
         assert_eq!(path, d.path().join("demo").join("SKILL.md"));
         let written = std::fs::read_to_string(&path).unwrap();
         assert_eq!(written, p.text);
-        assert!(written.contains("license: Apache-2.0\nmetadata:\n  author: skillgen\n  version: \"1.0\""));
-        assert!(matches!(save_created(&p, d.path(), false), Err(ExportError::AlreadyExists(_))));
+        assert!(written
+            .contains("license: Apache-2.0\nmetadata:\n  author: skillgen\n  version: \"1.0\""));
+        assert!(matches!(
+            save_created(&p, d.path(), false),
+            Err(ExportError::AlreadyExists(_))
+        ));
         let p2 = preview("Trigger: t. other.", SIX);
         save_created(&p2, d.path(), true).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), p2.text);
@@ -486,16 +615,26 @@ mod tests {
 
     #[test]
     fn env_overrides_file_in_lookup() {
-        let c = FileConfig { model: Some("file-m".into()), base_url: Some("http://file".into()), ..Default::default() };
+        let c = FileConfig {
+            model: Some("file-m".into()),
+            base_url: Some("http://file".into()),
+            ..Default::default()
+        };
         let env = |k: &str| (k == "LLM_API_MODEL").then(|| "env-m".to_string());
         assert_eq!(c.lookup("LLM_API_MODEL", env).as_deref(), Some("env-m"));
-        assert_eq!(c.lookup("LLM_API_BASE_URL", env).as_deref(), Some("http://file"));
+        assert_eq!(
+            c.lookup("LLM_API_BASE_URL", env).as_deref(),
+            Some("http://file")
+        );
         assert_eq!(c.lookup("LLM_API_KEY", env), None);
     }
 
     #[test]
     fn out_dir_resolution_env_then_file_then_home_default() {
-        let file = FileConfig { out_dir: Some("/file".into()), ..Default::default() };
+        let file = FileConfig {
+            out_dir: Some("/file".into()),
+            ..Default::default()
+        };
         let env = |k: &str| match k {
             "SKILLGEN_OUT_DIR" => Some("/env".to_string()),
             "HOME" => Some("/h".to_string()),
@@ -504,7 +643,10 @@ mod tests {
         assert_eq!(file.out_dir(env), "/env");
         let home = |k: &str| (k == "HOME").then(|| "/h".to_string());
         assert_eq!(file.out_dir(home), "/file");
-        assert_eq!(FileConfig::default().out_dir(home), Path::new("/h").join(".agents/skills").display().to_string());
+        assert_eq!(
+            FileConfig::default().out_dir(home),
+            Path::new("/h").join(".agents/skills").display().to_string()
+        );
         assert_eq!(FileConfig::default().out_dir(|_| None), FALLBACK_OUT_DIR);
     }
 
@@ -522,21 +664,36 @@ mod tests {
             "USERPROFILE" => Some("/u".to_string()),
             _ => None,
         };
-        assert_eq!(default_out_dir(profile), (joined("/u"), DefaultFrom::UserProfile));
-        assert_eq!(default_out_dir(|_| None), (FALLBACK_OUT_DIR.to_string(), DefaultFrom::Fallback));
+        assert_eq!(
+            default_out_dir(profile),
+            (joined("/u"), DefaultFrom::UserProfile)
+        );
+        assert_eq!(
+            default_out_dir(|_| None),
+            (FALLBACK_OUT_DIR.to_string(), DefaultFrom::Fallback)
+        );
         let blank = |_: &str| Some(String::new());
         assert_eq!(default_out_dir(blank).1, DefaultFrom::Fallback);
     }
 
     #[test]
     fn out_dir_default_can_be_overridden() {
-        assert_eq!(Form::with_out_dir("/x/skills").fields[OUT_DIR].value, "/x/skills");
-        assert_eq!(Form::new().fields[OUT_DIR].value, default_out_dir(|k| std::env::var(k).ok()).0);
+        assert_eq!(
+            Form::with_out_dir("/x/skills").fields[OUT_DIR].value,
+            "/x/skills"
+        );
+        assert_eq!(
+            Form::new().fields[OUT_DIR].value,
+            default_out_dir(|k| std::env::var(k).ok()).0
+        );
     }
 
     #[test]
     fn saved_status_carries_the_reload_hint() {
-        assert_eq!(saved_status(Path::new("/o/demo/SKILL.md")), format!("Saved /o/demo/SKILL.md. {RELOAD_HINT}"));
+        assert_eq!(
+            saved_status(Path::new("/o/demo/SKILL.md")),
+            format!("Saved /o/demo/SKILL.md. {RELOAD_HINT}")
+        );
         assert!(RELOAD_HINT.contains("/reload") && !RELOAD_HINT.contains("skill-registry.md"));
     }
 
@@ -566,7 +723,10 @@ mod tests {
     }
 
     fn long_reply() -> String {
-        format!("DESCRIPTION: Trigger: x. Does a thing.\n\n## Activation Contract\n\n{}", "rule\n\n".repeat(400))
+        format!(
+            "DESCRIPTION: Trigger: x. Does a thing.\n\n## Activation Contract\n\n{}",
+            "rule\n\n".repeat(400)
+        )
     }
 
     #[test]
@@ -574,7 +734,9 @@ mod tests {
         let calls = std::cell::Cell::new(0);
         let ask = |_: &str, _: &str| {
             calls.set(calls.get() + 1);
-            Ok::<_, String>("DESCRIPTION: Trigger: x. Does a thing.\n\n## Hard Rules\n\n- Be brief.".into())
+            Ok::<_, String>(
+                "DESCRIPTION: Trigger: x. Does a thing.\n\n## Hard Rules\n\n- Be brief.".into(),
+            )
         };
         let (skill, note) = generate_skill(&filled().prefs().unwrap(), ask).unwrap();
         assert_eq!(calls.get(), 1);
@@ -587,7 +749,11 @@ mod tests {
         let calls = std::cell::Cell::new(0);
         let ask = |_: &str, user: &str| {
             calls.set(calls.get() + 1);
-            if user.contains("the hard limit is 600.") { Ok("DESCRIPTION: Trigger: x. Terse.\n\n## Hard Rules\n\n- Short.".into()) } else { Ok(long_reply()) }
+            if user.contains("the hard limit is 600.") {
+                Ok("DESCRIPTION: Trigger: x. Terse.\n\n## Hard Rules\n\n- Short.".into())
+            } else {
+                Ok(long_reply())
+            }
         };
         let (skill, note) = generate_skill(&filled().prefs().unwrap(), ask).unwrap();
         assert_eq!(calls.get(), 2);
@@ -601,7 +767,11 @@ mod tests {
             let calls = std::cell::Cell::new(0);
             let ask = |_: &str, _: &str| {
                 calls.set(calls.get() + 1);
-                if calls.get() == 1 { Ok(long_reply()) } else { second.clone() }
+                if calls.get() == 1 {
+                    Ok(long_reply())
+                } else {
+                    second.clone()
+                }
             };
             let (skill, note) = generate_skill(&filled().prefs().unwrap(), ask).unwrap();
             assert_eq!(calls.get(), 2);
@@ -614,7 +784,10 @@ mod tests {
         let p = filled().prefs().unwrap();
         let (system, _) = build_prompt(&p);
         assert!(system.contains("hard limit"), "{system}");
-        assert!(system.contains("600"), "a concrete hard number is needed: {system}");
+        assert!(
+            system.contains("600"),
+            "a concrete hard number is needed: {system}"
+        );
         assert!(system.contains("450"), "the target stays: {system}");
     }
 
@@ -622,9 +795,17 @@ mod tests {
     fn prefs_validates_name_and_purpose() {
         let mut f = Form::new();
         assert!(f.prefs().unwrap_err().contains("invalid skill name"));
-        for c in "Bad Name".chars() { f.type_char(c); }
+        for c in "Bad Name".chars() {
+            f.type_char(c);
+        }
         assert!(f.prefs().unwrap_err().contains("invalid skill name"));
-        let f = { let mut g = Form::new(); for c in "ok".chars() { g.type_char(c); } g };
+        let f = {
+            let mut g = Form::new();
+            for c in "ok".chars() {
+                g.type_char(c);
+            }
+            g
+        };
         assert!(f.prefs().unwrap_err().contains("purpose"));
     }
 
@@ -633,7 +814,10 @@ mod tests {
         let p = filled().prefs().unwrap();
         assert_eq!(p.name, "rust-cli");
         assert_eq!(p.purpose, "Build CLIs");
-        assert_eq!((p.level.as_str(), p.language.as_str(), p.out_dir.as_str()), ("intermediate", "English", "/o/skills"));
+        assert_eq!(
+            (p.level.as_str(), p.language.as_str(), p.out_dir.as_str()),
+            ("intermediate", "English", "/o/skills")
+        );
     }
 
     #[test]
@@ -644,14 +828,28 @@ mod tests {
         assert!(system.contains("DESCRIPTION:"));
         let mut at = 0;
         for s in skillgen_core::lint::SECTIONS {
-            let i = system.find(&format!("## {s}")).unwrap_or_else(|| panic!("missing ## {s}"));
+            let i = system
+                .find(&format!("## {s}"))
+                .unwrap_or_else(|| panic!("missing ## {s}"));
             assert!(i > at, "{s} out of order");
             at = i;
         }
-        for needle in ["exactly these six sections", "450 tokens", "DESCRIPTION: Trigger: ", "ONE line", "Keywords"] {
+        for needle in [
+            "exactly these six sections",
+            "450 tokens",
+            "DESCRIPTION: Trigger: ",
+            "ONE line",
+            "Keywords",
+        ] {
             assert!(system.contains(needle), "system prompt missing {needle:?}");
         }
-        for needle in ["rust-cli", "Build CLIs", "clap, tokio", "intermediate", "English"] {
+        for needle in [
+            "rust-cli",
+            "Build CLIs",
+            "clap, tokio",
+            "intermediate",
+            "English",
+        ] {
             assert!(user.contains(needle), "missing {needle}");
         }
     }
@@ -659,7 +857,10 @@ mod tests {
     #[test]
     fn parses_description_and_body() {
         let s = parse_reply("a", "DESCRIPTION: Does a thing\n\n# Title\n\nText").unwrap();
-        assert_eq!((s.name.as_str(), s.description.as_str(), s.body.as_str()), ("a", "Does a thing", "# Title\n\nText"));
+        assert_eq!(
+            (s.name.as_str(), s.description.as_str(), s.body.as_str()),
+            ("a", "Does a thing", "# Title\n\nText")
+        );
     }
 
     #[test]

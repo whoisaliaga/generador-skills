@@ -52,7 +52,8 @@ pub fn list_skills(root: &Path) -> Result<Vec<PathBuf>, ExportError> {
 /// Read a SKILL.md, returning the parsed skill and the raw text.
 pub fn load_skill(path: &Path) -> Result<(Skill, String), ExportError> {
     let raw = std::fs::read_to_string(path).map_err(ExportError::Io)?;
-    let skill = Skill::parse(&raw).map_err(|e| ExportError::Parse(path.to_path_buf(), e.to_string()))?;
+    let skill =
+        Skill::parse(&raw).map_err(|e| ExportError::Parse(path.to_path_buf(), e.to_string()))?;
     Ok((skill, raw))
 }
 
@@ -80,8 +81,17 @@ mod tests {
         std::fs::create_dir_all(d.path().join("empty")).unwrap();
         std::fs::write(d.path().join("stray.md"), "x").unwrap();
         let got = list_skills(d.path()).unwrap();
-        assert_eq!(got, vec![d.path().join("alpha/SKILL.md"), d.path().join("zeta/SKILL.md")]);
-        assert_eq!(list_skills(&d.path().join("nope")).unwrap(), Vec::<PathBuf>::new());
+        assert_eq!(
+            got,
+            vec![
+                d.path().join("alpha/SKILL.md"),
+                d.path().join("zeta/SKILL.md")
+            ]
+        );
+        assert_eq!(
+            list_skills(&d.path().join("nope")).unwrap(),
+            Vec::<PathBuf>::new()
+        );
     }
 
     #[test]

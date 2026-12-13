@@ -2,7 +2,9 @@
 //! and the file preview built from the changes the user accepted.
 use crate::patch::{apply_changes, line_diff, propose_change, Change, DiffLine};
 use crate::web::{verify_with_web, MAX_WEB_CLAIMS, WEB};
-use crate::{build_extraction_prompt_with_web, extract_claims, parse_claims, verify_all, Claim, Verdict};
+use crate::{
+    build_extraction_prompt_with_web, extract_claims, parse_claims, verify_all, Claim, Verdict,
+};
 use skillgen_core::{splice_body, Skill};
 use skillgen_research::{Source, WebSearch};
 
@@ -74,9 +76,16 @@ pub fn run_update_with_web(
 /// New file text with only the accepted changes applied (original frontmatter kept), and the
 /// line diff against the original. The diff base is the original normalized the same way the
 /// new text is written, so nothing accepted means no added or removed lines.
-pub fn preview(raw: &str, skill: &Skill, items: &[UpdateItem]) -> Result<(String, Vec<DiffLine>), String> {
-    let accepted: Vec<Change> =
-        items.iter().filter(|i| i.accepted).filter_map(|i| i.change.clone()).collect();
+pub fn preview(
+    raw: &str,
+    skill: &Skill,
+    items: &[UpdateItem],
+) -> Result<(String, Vec<DiffLine>), String> {
+    let accepted: Vec<Change> = items
+        .iter()
+        .filter(|i| i.accepted)
+        .filter_map(|i| i.change.clone())
+        .collect();
     let updated = apply_changes(skill, &accepted)?;
     let base = splice_body(raw, &skill.body).map_err(|e| e.to_string())?;
     let new_text = splice_body(raw, &updated.body).map_err(|e| e.to_string())?;
@@ -92,13 +101,21 @@ mod tests {
 
     struct Fake(&'static str, &'static str);
     impl Source for Fake {
-        fn name(&self) -> &'static str { self.0 }
+        fn name(&self) -> &'static str {
+            self.0
+        }
         fn lookup(&self, subject: &str) -> Result<Option<Finding>, ResearchError> {
-            Ok(Some(Finding { subject: subject.into(), latest: self.1.into(), source_url: format!("https://{}/{subject}", self.0), note: None }))
+            Ok(Some(Finding {
+                subject: subject.into(),
+                latest: self.1.into(),
+                source_url: format!("https://{}/{subject}", self.0),
+                note: None,
+            }))
         }
     }
 
-    const BODY: &str = "Use clap 3 for args.\n\nUse react 17 for UI.\n\nUse requests 2.31 for HTTP.";
+    const BODY: &str =
+        "Use clap 3 for args.\n\nUse react 17 for UI.\n\nUse requests 2.31 for HTTP.";
     const CLAIMS: &str = r#"[
         {"text":"Use clap 3 for args.","registry":"crates.io","subject":"clap","stated_version":"3"},
         {"text":"Use requests 2.31 for HTTP.","registry":"pypi","subject":"requests","stated_version":"2.31"},
@@ -107,18 +124,34 @@ mod tests {
     ]"#;
 
     fn sources() -> Vec<Box<dyn Source>> {
-        vec![Box::new(Fake("crates.io", "4.6.10")), Box::new(Fake("npm", "19.1.0")), Box::new(Fake("pypi", "2.31.0"))]
+        vec![
+            Box::new(Fake("crates.io", "4.6.10")),
+            Box::new(Fake("npm", "19.1.0")),
+            Box::new(Fake("pypi", "2.31.0")),
+        ]
     }
-    fn skill() -> Skill { Skill::new("demo", "Demo skill", BODY).unwrap() }
+    fn skill() -> Skill {
+        Skill::new("demo", "Demo skill", BODY).unwrap()
+    }
 
     /// First call (extraction) gets the claims; later calls are patch proposals.
-    fn ask_with(patch: impl Fn(&str) -> Result<String, String>) -> impl Fn(&str, &str) -> Result<String, String> {
+    fn ask_with(
+        patch: impl Fn(&str) -> Result<String, String>,
+    ) -> impl Fn(&str, &str) -> Result<String, String> {
         move |system: &str, user: &str| {
-            if system.contains("extract") { Ok(CLAIMS.to_string()) } else { patch(user) }
+            if system.contains("extract") {
+                Ok(CLAIMS.to_string())
+            } else {
+                patch(user)
+            }
         }
     }
     fn bump(user: &str) -> Result<String, String> {
-        if user.contains("clap") { Ok("Use clap 4 for args.".into()) } else { Ok("Use react 19 for UI.".into()) }
+        if user.contains("clap") {
+            Ok("Use clap 4 for args.".into())
+        } else {
+            Ok("Use react 19 for UI.".into())
+        }
     }
 
     #[test]
@@ -130,9 +163,18 @@ mod tests {
         assert!(matches!(items[1].verdict, Verdict::Current { .. }));
         assert!(matches!(items[2].verdict, Verdict::Outdated { .. }));
         assert!(matches!(items[3].verdict, Verdict::Unverified { .. }));
-        assert_eq!(items[0].change.as_ref().unwrap().new, "Use clap 4 for args.");
-        assert_eq!(items[0].change.as_ref().unwrap().source_url, "https://crates.io/clap");
-        assert_eq!(items[2].change.as_ref().unwrap().new, "Use react 19 for UI.");
+        assert_eq!(
+            items[0].change.as_ref().unwrap().new,
+            "Use clap 4 for args."
+        );
+        assert_eq!(
+            items[0].change.as_ref().unwrap().source_url,
+            "https://crates.io/clap"
+        );
+        assert_eq!(
+            items[2].change.as_ref().unwrap().new,
+            "Use react 19 for UI."
+        );
         assert!(items[1].change.is_none() && items[3].change.is_none());
     }
 
@@ -146,18 +188,44 @@ mod tests {
 
     #[test]
     fn a_failing_proposal_is_recorded_and_does_not_abort() {
-        let ask = ask_with(|u| if u.contains("clap") { Err("model down".into()) } else { bump(u) });
+        let ask = ask_with(|u| {
+            if u.contains("clap") {
+                Err("model down".into())
+            } else {
+                bump(u)
+            }
+        });
         let items = run_update(&skill(), ask, &sources()).unwrap();
         assert_eq!(items.len(), 4);
-        assert_eq!((items[0].change.clone(), items[0].error.as_deref(), items[0].accepted), (None, Some("model down"), false));
+        assert_eq!(
+            (
+                items[0].change.clone(),
+                items[0].error.as_deref(),
+                items[0].accepted
+            ),
+            (None, Some("model down"), false)
+        );
         assert!(items[2].change.is_some() && items[2].accepted && items[2].error.is_none());
     }
 
     #[test]
     fn extraction_failure_is_an_error_and_only_outdated_claims_reach_the_model() {
-        assert_eq!(run_update(&skill(), |_, _| Err("no key".into()), &sources()).unwrap_err(), "no key");
+        assert_eq!(
+            run_update(&skill(), |_, _| Err("no key".into()), &sources()).unwrap_err(),
+            "no key"
+        );
         let calls = RefCell::new(0);
-        run_update(&skill(), |s, u| { if !s.contains("extract") { *calls.borrow_mut() += 1; } ask_with(bump)(s, u) }, &sources()).unwrap();
+        run_update(
+            &skill(),
+            |s, u| {
+                if !s.contains("extract") {
+                    *calls.borrow_mut() += 1;
+                }
+                ask_with(bump)(s, u)
+            },
+            &sources(),
+        )
+        .unwrap();
         assert_eq!(*calls.borrow(), 2);
     }
 
@@ -169,18 +237,44 @@ mod tests {
         let mut items = run_update(&skill, ask_with(bump), &sources()).unwrap();
         items[2].accepted = false; // reject react
         let (text, diff) = preview(RAW, &skill, &items).unwrap();
-        assert!(text.contains("Use clap 4 for args.") && text.contains("Use react 17 for UI."), "{text}");
+        assert!(
+            text.contains("Use clap 4 for args.") && text.contains("Use react 17 for UI."),
+            "{text}"
+        );
         assert!(text.starts_with("---\nname: demo\ndescription: \"Demo skill\"\nlicense: MIT\nmetadata:\n  owner: me\n---\n"), "{text}");
-        let removed: Vec<_> = diff.iter().filter_map(|d| if let DiffLine::Removed(l) = d { Some(l.as_str()) } else { None }).collect();
-        let added: Vec<_> = diff.iter().filter_map(|d| if let DiffLine::Added(l) = d { Some(l.as_str()) } else { None }).collect();
-        assert_eq!((removed, added), (vec!["Use clap 3 for args."], vec!["Use clap 4 for args."]));
+        let removed: Vec<_> = diff
+            .iter()
+            .filter_map(|d| {
+                if let DiffLine::Removed(l) = d {
+                    Some(l.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let added: Vec<_> = diff
+            .iter()
+            .filter_map(|d| {
+                if let DiffLine::Added(l) = d {
+                    Some(l.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            (removed, added),
+            (vec!["Use clap 3 for args."], vec!["Use clap 4 for args."])
+        );
     }
 
     #[test]
     fn preview_with_nothing_accepted_is_the_normalized_original_without_changes() {
         let skill = Skill::parse(RAW).unwrap();
         let mut items = run_update(&skill, ask_with(bump), &sources()).unwrap();
-        for i in &mut items { i.accepted = false; }
+        for i in &mut items {
+            i.accepted = false;
+        }
         let (text, diff) = preview(RAW, &skill, &items).unwrap();
         assert_eq!(text, RAW);
         assert!(diff.iter().all(|d| matches!(d, DiffLine::Same(_))));
@@ -188,7 +282,10 @@ mod tests {
         let crlf = "---\r\nname: demo\r\ndescription: d\r\n---\r\nUse clap 3 for args.";
         let s = Skill::parse(crlf).unwrap();
         let (text, diff) = preview(crlf, &s, &[]).unwrap();
-        assert_eq!(text, "---\nname: demo\ndescription: d\n---\n\nUse clap 3 for args.\n");
+        assert_eq!(
+            text,
+            "---\nname: demo\ndescription: d\n---\n\nUse clap 3 for args.\n"
+        );
         assert!(diff.iter().all(|d| matches!(d, DiffLine::Same(_))));
     }
 
@@ -197,14 +294,25 @@ mod tests {
     use crate::web::{MAX_WEB_CLAIMS, WEB};
     use skillgen_research::Hit;
 
-    struct CountingSearch { queries: RefCell<Vec<String>> }
+    struct CountingSearch {
+        queries: RefCell<Vec<String>>,
+    }
     impl WebSearch for CountingSearch {
         fn search(&self, query: &str, _n: usize) -> Result<Vec<Hit>, ResearchError> {
             self.queries.borrow_mut().push(query.into());
-            Ok(vec![Hit { title: "t".into(), url: format!("https://hit/{}", self.queries.borrow().len()), content: "c".into(), score: None }])
+            Ok(vec![Hit {
+                title: "t".into(),
+                url: format!("https://hit/{}", self.queries.borrow().len()),
+                content: "c".into(),
+                score: None,
+            }])
         }
     }
-    fn counting() -> CountingSearch { CountingSearch { queries: RefCell::new(vec![]) } }
+    fn counting() -> CountingSearch {
+        CountingSearch {
+            queries: RefCell::new(vec![]),
+        }
+    }
 
     const WEB_CLAIMS: &str = r#"[
         {"text":"Use clap 3 for args.","registry":"crates.io","subject":"clap","stated_version":"3"},
@@ -212,7 +320,8 @@ mod tests {
         {"text":"Use requests 2.31 for HTTP.","registry":"pypi","subject":"requests","stated_version":"2.31"},
         {"text":"Use tokio 1","registry":"nowhere","subject":"tokio","stated_version":"1"}
     ]"#;
-    const WEB_BODY: &str = "Use clap 3 for args.\n\nFormat with black.\n\nUse requests 2.31 for HTTP.\n\nUse tokio 1";
+    const WEB_BODY: &str =
+        "Use clap 3 for args.\n\nFormat with black.\n\nUse requests 2.31 for HTTP.\n\nUse tokio 1";
 
     /// Extraction -> `claims`; judging (mentions evidence_url) -> `judge(user)`; else patch.
     fn web_ask<'a>(
@@ -246,19 +355,50 @@ mod tests {
                 r#"{"status":"unknown","reason":"no mention"}"#.to_string()
             }
         };
-        let items = run_update_with_web(&skill, web_ask(WEB_CLAIMS, judge, &systems), &sources(), Some(&search)).unwrap();
+        let items = run_update_with_web(
+            &skill,
+            web_ask(WEB_CLAIMS, judge, &systems),
+            &sources(),
+            Some(&search),
+        )
+        .unwrap();
         let subjects: Vec<_> = items.iter().map(|i| i.claim.subject.as_str()).collect();
         assert_eq!(subjects, ["clap", "python formatter", "requests", "tokio"]);
         // clap (outdated via registry) and requests (current via registry) never reach the search.
-        assert_eq!(*search.queries.borrow(), vec!["Format with black.".to_string(), "tokio latest version".to_string()]);
-        assert!(matches!(items[0].verdict, Verdict::Outdated { ref source_url, .. } if source_url == "https://crates.io/clap"));
-        assert_eq!(items[1].verdict, Verdict::Outdated { latest: "ruff".into(), source_url: "https://hit/1".into(), note: Some("ruff replaced black".into()) });
+        assert_eq!(
+            *search.queries.borrow(),
+            vec![
+                "Format with black.".to_string(),
+                "tokio latest version".to_string()
+            ]
+        );
+        assert!(
+            matches!(items[0].verdict, Verdict::Outdated { ref source_url, .. } if source_url == "https://crates.io/clap")
+        );
+        assert_eq!(
+            items[1].verdict,
+            Verdict::Outdated {
+                latest: "ruff".into(),
+                source_url: "https://hit/1".into(),
+                note: Some("ruff replaced black".into())
+            }
+        );
         let change = items[1].change.as_ref().unwrap();
-        assert_eq!((change.new.as_str(), change.source_url.as_str()), ("Format with ruff.", "https://hit/1"));
+        assert_eq!(
+            (change.new.as_str(), change.source_url.as_str()),
+            ("Format with ruff.", "https://hit/1")
+        );
         assert!(items[1].accepted);
         assert!(matches!(items[2].verdict, Verdict::Current { .. }));
-        assert!(matches!(&items[3].verdict, Verdict::Unverified { reason } if reason.contains("no mention")), "{:?}", items[3].verdict);
-        assert!(systems.borrow()[0].contains(WEB), "web extraction prompt when web is configured");
+        assert!(
+            matches!(&items[3].verdict, Verdict::Unverified { reason } if reason.contains("no mention")),
+            "{:?}",
+            items[3].verdict
+        );
+        assert!(
+            systems.borrow()[0].contains(WEB),
+            "web extraction prompt when web is configured"
+        );
     }
 
     #[test]
@@ -273,14 +413,29 @@ mod tests {
         let skill = Skill::new("demo", "Demo", joined).unwrap();
         let search = counting();
         let systems = RefCell::new(vec![]);
-        let items = run_update_with_web(&skill, web_ask(&claims, |_| r#"{"status":"unknown","reason":"r"}"#.into(), &systems), &[], Some(&search)).unwrap();
+        let items = run_update_with_web(
+            &skill,
+            web_ask(
+                &claims,
+                |_| r#"{"status":"unknown","reason":"r"}"#.into(),
+                &systems,
+            ),
+            &[],
+            Some(&search),
+        )
+        .unwrap();
         assert_eq!(search.queries.borrow().len(), MAX_WEB_CLAIMS);
         assert_eq!(items.len(), n);
         for (i, item) in items.iter().enumerate() {
             assert_eq!(item.claim.subject, format!("s{i}"), "order preserved");
-            let Verdict::Unverified { reason } = &item.verdict else { panic!() };
+            let Verdict::Unverified { reason } = &item.verdict else {
+                panic!()
+            };
             if i >= MAX_WEB_CLAIMS {
-                assert!(reason.contains("limit") && reason.contains(&MAX_WEB_CLAIMS.to_string()), "{reason}");
+                assert!(
+                    reason.contains("limit") && reason.contains(&MAX_WEB_CLAIMS.to_string()),
+                    "{reason}"
+                );
             } else {
                 assert!(!reason.contains("limit"), "{reason}");
             }
@@ -294,9 +449,22 @@ mod tests {
         let b = run_update_with_web(&skill(), ask_with(bump), &sources(), None).unwrap();
         assert_eq!(a, b);
         let skill = Skill::new("demo", "Demo", WEB_BODY).unwrap();
-        let items = run_update_with_web(&skill, web_ask(WEB_CLAIMS, |_| panic!("no judging without web"), &systems), &sources(), None).unwrap();
-        assert!(!systems.borrow()[0].contains(", web"), "plain extraction prompt without web");
-        assert!(matches!(&items[1].verdict, Verdict::Unverified { reason } if reason.contains("web search")), "{:?}", items[1].verdict);
+        let items = run_update_with_web(
+            &skill,
+            web_ask(WEB_CLAIMS, |_| panic!("no judging without web"), &systems),
+            &sources(),
+            None,
+        )
+        .unwrap();
+        assert!(
+            !systems.borrow()[0].contains(", web"),
+            "plain extraction prompt without web"
+        );
+        assert!(
+            matches!(&items[1].verdict, Verdict::Unverified { reason } if reason.contains("web search")),
+            "{:?}",
+            items[1].verdict
+        );
         assert!(items[1].change.is_none() && !items[1].accepted);
     }
 
@@ -305,6 +473,8 @@ mod tests {
         let skill = Skill::parse(RAW).unwrap();
         let mut items = run_update(&skill, ask_with(bump), &sources()).unwrap();
         items[0].change.as_mut().unwrap().old = "absent".into();
-        assert!(preview(RAW, &skill, &items).unwrap_err().contains("not found"));
+        assert!(preview(RAW, &skill, &items)
+            .unwrap_err()
+            .contains("not found"));
     }
 }

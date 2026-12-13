@@ -57,7 +57,9 @@ impl std::error::Error for LlmError {}
 impl Config {
     /// Build from a variable lookup (testable without touching the process env).
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, LlmError> {
-        let api_key = get("LLM_API_KEY").filter(|k| !k.trim().is_empty()).ok_or(LlmError::MissingKey)?;
+        let api_key = get("LLM_API_KEY")
+            .filter(|k| !k.trim().is_empty())
+            .ok_or(LlmError::MissingKey)?;
         Ok(Self {
             base_url: get("LLM_API_BASE_URL").unwrap_or_else(|| DEFAULT_BASE_URL.to_string()),
             api_key,
@@ -90,7 +92,9 @@ pub fn chat(cfg: &Config, system: &str, user: &str) -> Result<Reply, LlmError> {
         }
         Err(e) => return Err(LlmError::Transport(e.to_string())),
     };
-    let v: serde_json::Value = resp.into_json().map_err(|e| LlmError::BadResponse(e.to_string()))?;
+    let v: serde_json::Value = resp
+        .into_json()
+        .map_err(|e| LlmError::BadResponse(e.to_string()))?;
     let content = v["choices"][0]["message"]["content"]
         .as_str()
         .ok_or_else(|| LlmError::BadResponse("missing choices[0].message.content".into()))?
@@ -130,7 +134,11 @@ mod tests {
                 if let Some(i) = text.find("\r\n\r\n") {
                     let len = text[..i]
                         .lines()
-                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                        })
                         .unwrap_or(0);
                     if buf.len() >= i + 4 + len {
                         break;
@@ -147,7 +155,11 @@ mod tests {
     }
 
     fn cfg(base: &str) -> Config {
-        Config { base_url: base.to_string(), api_key: "sk-secret".into(), model: "gpt-4o".into() }
+        Config {
+            base_url: base.to_string(),
+            api_key: "sk-secret".into(),
+            model: "gpt-4o".into(),
+        }
     }
 
     const OK: &str = r#"{"choices":[{"message":{"role":"assistant","content":"hello"}}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
@@ -157,11 +169,24 @@ mod tests {
         let (url, h) = mock("200 OK", OK);
         let reply = chat(&cfg(&url), "be brief", "hi").unwrap();
         assert_eq!(reply.content, "hello");
-        assert_eq!(reply.usage, Some(Usage { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 }));
+        assert_eq!(
+            reply.usage,
+            Some(Usage {
+                prompt_tokens: 3,
+                completion_tokens: 2,
+                total_tokens: 5
+            })
+        );
         let req = h.join().unwrap();
-        assert!(req.starts_with("POST /v1/chat/completions HTTP/1.1"), "{req}");
-        assert!(req.to_ascii_lowercase().contains("authorization: bearer sk-secret"));
-        let body: serde_json::Value = serde_json::from_str(req.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert!(
+            req.starts_with("POST /v1/chat/completions HTTP/1.1"),
+            "{req}"
+        );
+        assert!(req
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-secret"));
+        let body: serde_json::Value =
+            serde_json::from_str(req.split("\r\n\r\n").nth(1).unwrap()).unwrap();
         assert_eq!(body["model"], "gpt-4o");
         assert_eq!(body["messages"][0]["role"], "system");
         assert_eq!(body["messages"][0]["content"], "be brief");
@@ -197,15 +222,27 @@ mod tests {
     #[test]
     fn malformed_body_is_bad_response() {
         let (url, _h) = mock("200 OK", r#"{"nope":1}"#);
-        assert!(matches!(chat(&cfg(&url), "s", "u").unwrap_err(), LlmError::BadResponse(_)));
+        assert!(matches!(
+            chat(&cfg(&url), "s", "u").unwrap_err(),
+            LlmError::BadResponse(_)
+        ));
     }
 
     #[test]
     fn config_requires_key_and_applies_defaults() {
-        assert!(matches!(Config::from_lookup(|_| None), Err(LlmError::MissingKey)));
-        assert!(matches!(Config::from_lookup(|k| (k == "LLM_API_KEY").then(|| "  ".into())), Err(LlmError::MissingKey)));
+        assert!(matches!(
+            Config::from_lookup(|_| None),
+            Err(LlmError::MissingKey)
+        ));
+        assert!(matches!(
+            Config::from_lookup(|k| (k == "LLM_API_KEY").then(|| "  ".into())),
+            Err(LlmError::MissingKey)
+        ));
         let c = Config::from_lookup(|k| (k == "LLM_API_KEY").then(|| "k".into())).unwrap();
-        assert_eq!((c.base_url.as_str(), c.model.as_str()), (DEFAULT_BASE_URL, DEFAULT_MODEL));
+        assert_eq!(
+            (c.base_url.as_str(), c.model.as_str()),
+            (DEFAULT_BASE_URL, DEFAULT_MODEL)
+        );
         let c = Config::from_lookup(|k| match k {
             "LLM_API_KEY" => Some("k".into()),
             "LLM_API_BASE_URL" => Some("http://x".into()),

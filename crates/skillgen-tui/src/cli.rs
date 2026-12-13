@@ -1,14 +1,15 @@
 //! Non-interactive `skillgen create` and `skillgen update` (S12), so an agent can call the tool
 //! from bash. `main.rs` only wires the real LLM `ask`, registry sources and web search.
+use crate::json;
 use crate::update::{item_row, topic_block, NOTHING_TO_UPDATE};
-use skillgen_research::WebSearch;
-use skillgen_update::{suggest_from_analysis, suggest_topics};
 use crate::{generate_skill, save_created, CreatePreview, FileConfig, Form, RELOAD_HINT};
 use crate::{LANGUAGE, LEVEL, NAME, PURPOSE, STACK};
 use skillgen_core::Skill;
 use skillgen_export::{load_skill, save_text, ExportError};
+use skillgen_research::WebSearch;
 use skillgen_update::patch::DiffLine;
 use skillgen_update::{preview, UpdateItem, Verdict};
+use skillgen_update::{suggest_from_analysis, suggest_topics};
 use std::io::Write;
 use std::path::Path;
 
@@ -33,7 +34,11 @@ pub fn parse_create(rest: &[&str]) -> Option<CreateArgs> {
     while let Some(flag) = it.next() {
         let slot = match *flag {
             "--overwrite" | "--dry-run" => {
-                let b = if *flag == "--overwrite" { &mut a.overwrite } else { &mut a.dry_run };
+                let b = if *flag == "--overwrite" {
+                    &mut a.overwrite
+                } else {
+                    &mut a.dry_run
+                };
                 if *b {
                     return None;
                 }
@@ -70,7 +75,8 @@ pub fn parse_update(rest: &[&str]) -> Option<(String, bool)> {
     Some((path?, yes))
 }
 
-pub const SUGGEST_NEEDS_TAVILY: &str = "suggest needs TAVILY_API_KEY (web search is the market source)";
+pub const SUGGEST_NEEDS_TAVILY: &str =
+    "suggest needs TAVILY_API_KEY (web search is the market source)";
 pub const NO_NEW_TOPICS: &str = "No new topics found.";
 
 /// Exactly one `<path>` after `suggest`; flags are not accepted.
@@ -79,6 +85,13 @@ pub fn parse_suggest(rest: &[&str]) -> Option<String> {
         [path] if !path.starts_with("--") => Some(path.to_string()),
         _ => None,
     }
+}
+
+/// Writes `line` to `err`, records it (without a leading `error: `) and returns `code`.
+fn fail(err: &mut dyn Write, slot: &mut Option<String>, line: String, code: i32) -> i32 {
+    let _ = writeln!(err, "{line}");
+    *slot = Some(json::strip_error(&line));
+    code
 }
 
 /// `skillgen suggest <path>`: report missing market topics, each with a search-result URL.
@@ -91,30 +104,47 @@ pub fn suggest(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
+    suggest_inner(
+        path,
+        search,
+        ask,
+        out,
+        err,
+        &mut json::SuggestJson::default(),
+    )
+}
+
+fn suggest_inner(
+    path: &Path,
+    search: Option<&dyn WebSearch>,
+    ask: impl Fn(&str, &str) -> Result<String, String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    rec: &mut json::SuggestJson,
+) -> i32 {
     let (file, _) = crate::lint_cmd::resolve(path);
+    rec.path = file.display().to_string();
     let skill = match load_skill(&file) {
         Ok((skill, _)) => skill,
         Err(ExportError::Io(e)) => {
-            let _ = writeln!(err, "cannot read {}: {e}", file.display());
-            return 2;
+            return fail(
+                err,
+                &mut rec.error,
+                format!("cannot read {}: {e}", file.display()),
+                2,
+            )
         }
-        Err(e) => {
-            let _ = writeln!(err, "error: {e}");
-            return 1;
-        }
+        Err(e) => return fail(err, &mut rec.error, format!("error: {e}"), 1),
     };
     // Web search is the only market source: without it the LLM is never called.
     let Some(search) = search else {
-        let _ = writeln!(err, "{SUGGEST_NEEDS_TAVILY}");
-        return 1;
+        return fail(err, &mut rec.error, SUGGEST_NEEDS_TAVILY.to_string(), 1);
     };
     let topics = match suggest_topics(&skill, search, ask) {
         Ok(t) => t,
-        Err(e) => {
-            let _ = writeln!(err, "error: {e}");
-            return 1;
-        }
+        Err(e) => return fail(err, &mut rec.error, format!("error: {e}"), 1),
     };
+    rec.suggestions = json::topics(&topics);
     if topics.is_empty() {
         let _ = writeln!(out, "{NO_NEW_TOPICS}");
     }
@@ -135,73 +165,122 @@ pub fn create(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
+    create_inner(
+        args,
+        file,
+        env,
+        ask,
+        out,
+        err,
+        &mut json::CreateJson::default(),
+    )
+}
+
+fn create_inner(
+    args: &CreateArgs,
+    file: &FileConfig,
+    env: &dyn Fn(&str) -> Option<String>,
+    ask: impl Fn(&str, &str) -> Result<String, String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    rec: &mut json::CreateJson,
+) -> i32 {
     let out_dir = args.out.clone().unwrap_or_else(|| file.out_dir(env));
     let mut form = Form::with_out_dir(&out_dir);
-    for (i, v) in [(NAME, &args.name), (PURPOSE, &args.purpose), (STACK, &args.stack), (LEVEL, &args.level), (LANGUAGE, &args.language)] {
+    for (i, v) in [
+        (NAME, &args.name),
+        (PURPOSE, &args.purpose),
+        (STACK, &args.stack),
+        (LEVEL, &args.level),
+        (LANGUAGE, &args.language),
+    ] {
         if let Some(v) = v {
             form.fields[i].value = v.clone();
         }
     }
     let prefs = match form.prefs() {
         Ok(p) if p.out_dir.is_empty() => {
-            let _ = writeln!(err, "error: output directory must not be empty");
-            return 2;
+            return fail(
+                err,
+                &mut rec.error,
+                "error: output directory must not be empty".into(),
+                2,
+            );
         }
         Ok(p) => p,
-        Err(e) => {
-            let _ = writeln!(err, "error: {e}");
-            return 2;
-        }
+        Err(e) => return fail(err, &mut rec.error, format!("error: {e}"), 2),
     };
     let root = Path::new(&prefs.out_dir);
     let target = root.join(&prefs.name).join("SKILL.md");
+    rec.path = Some(target.display().to_string());
     // Checked before the LLM call so a refused run spends no tokens; `save_created` checks again.
     if !args.dry_run && !args.overwrite && target.exists() {
-        let _ = writeln!(err, "error: {} already exists; pass --overwrite to replace it", target.display());
-        return 1;
+        let line = format!(
+            "error: {} already exists; pass --overwrite to replace it",
+            target.display()
+        );
+        return fail(err, &mut rec.error, line, 1);
     }
     let (skill, shortened) = match generate_skill(&prefs, &ask) {
         Ok(x) => x,
         Err(e) => {
-            let _ = writeln!(err, "error: cannot use the model reply: {e}");
-            return 1;
+            return fail(
+                err,
+                &mut rec.error,
+                format!("error: cannot use the model reply: {e}"),
+                1,
+            )
         }
     };
     if shortened.is_some() {
-        let _ = writeln!(err, "note: the first reply was over the token budget; asked once for a shorter version");
+        let _ = writeln!(
+            err,
+            "note: the first reply was over the token budget; asked once for a shorter version"
+        );
     }
     let preview = CreatePreview::new(skill, &file.meta());
+    rec.lint = Some(json::lint_summary(&preview.findings, &preview.text));
     if args.dry_run {
         // stdout carries only the SKILL.md, so it can be piped; the lint report goes to stderr.
         let errors = crate::lint_cmd::report(&preview.findings, &preview.text, err);
         let _ = write!(out, "{}", preview.text);
         if errors > 0 {
-            let _ = writeln!(err, "dry run: {errors} lint errors; a real run would not write this skill");
+            let line =
+                format!("dry run: {errors} lint errors; a real run would not write this skill");
+            return fail(err, &mut rec.error, line, 1);
         }
-        return i32::from(errors > 0);
+        return 0;
     }
     let errors = crate::lint_cmd::report(&preview.findings, &preview.text, out);
     if errors > 0 {
-        let _ = writeln!(
-            err,
+        let line = format!(
             "error: not written: {errors} lint errors (skillgen create has no interactive confirmation; \
              adjust --purpose and retry, or save it from the TUI after review)"
         );
-        return 1;
+        return fail(err, &mut rec.error, line, 1);
     }
     match save_created(&preview, root, args.overwrite) {
         Ok(path) => {
+            rec.written = true;
+            rec.path = Some(path.display().to_string());
             let _ = writeln!(out, "Saved {}\n{RELOAD_HINT}", path.display());
             0
         }
-        Err(ExportError::AlreadyExists(p)) => {
-            let _ = writeln!(err, "error: {} already exists; pass --overwrite to replace it", p.display());
-            1
-        }
-        Err(e) => {
-            let _ = writeln!(err, "error: cannot write {}: {e}", target.display());
-            1
-        }
+        Err(ExportError::AlreadyExists(p)) => fail(
+            err,
+            &mut rec.error,
+            format!(
+                "error: {} already exists; pass --overwrite to replace it",
+                p.display()
+            ),
+            1,
+        ),
+        Err(e) => fail(
+            err,
+            &mut rec.error,
+            format!("error: cannot write {}: {e}", target.display()),
+            1,
+        ),
     }
 }
 
@@ -214,30 +293,51 @@ pub fn update(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
+    update_inner(path, yes, run, out, err, &mut json::UpdateJson::default())
+}
+
+fn update_inner(
+    path: &Path,
+    yes: bool,
+    run: impl FnOnce(&Skill) -> Result<Vec<UpdateItem>, String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    rec: &mut json::UpdateJson,
+) -> i32 {
     let (file, _) = crate::lint_cmd::resolve(path);
+    rec.path = file.display().to_string();
     let (skill, raw) = match load_skill(&file) {
         Ok(x) => x,
         Err(ExportError::Io(e)) => {
-            let _ = writeln!(err, "cannot read {}: {e}", file.display());
-            return 2;
+            return fail(
+                err,
+                &mut rec.error,
+                format!("cannot read {}: {e}", file.display()),
+                2,
+            )
         }
-        Err(e) => {
-            let _ = writeln!(err, "error: {e}");
-            return 1;
-        }
+        Err(e) => return fail(err, &mut rec.error, format!("error: {e}"), 1),
     };
     let items = match run(&skill) {
         Ok(items) => items,
         Err(e) => {
-            let _ = writeln!(err, "error: analysis failed: {e}");
-            return 1;
+            return fail(
+                err,
+                &mut rec.error,
+                format!("error: analysis failed: {e}"),
+                1,
+            )
         }
     };
+    rec.items = items.iter().map(json::item).collect();
     for item in &items {
         let _ = writeln!(out, "{}", item_row(item));
     }
     if !items.iter().any(|i| i.accepted && i.change.is_some()) {
-        let msg = if items.iter().any(|i| matches!(i.verdict, Verdict::Outdated { .. })) {
+        let msg = if items
+            .iter()
+            .any(|i| matches!(i.verdict, Verdict::Outdated { .. }))
+        {
             "Nothing to update: no change could be proposed for the outdated claims"
         } else {
             NOTHING_TO_UPDATE
@@ -248,10 +348,15 @@ pub fn update(
     let (new_text, diff) = match preview(&raw, &skill, &items) {
         Ok(x) => x,
         Err(e) => {
-            let _ = writeln!(err, "error: cannot build the preview: {e}");
-            return 1;
+            return fail(
+                err,
+                &mut rec.error,
+                format!("error: cannot build the preview: {e}"),
+                1,
+            )
         }
     };
+    rec.diff = json::unified_diff(&file.display().to_string(), &diff);
     let _ = writeln!(out, "\nDiff: {}", file.display());
     for d in &diff {
         let _ = match d {
@@ -266,14 +371,68 @@ pub fn update(
     }
     match save_text(&file, &new_text) {
         Ok(()) => {
+            rec.written = true;
             let _ = writeln!(out, "Updated {}\n{RELOAD_HINT}", file.display());
             0
         }
-        Err(e) => {
-            let _ = writeln!(err, "error: cannot write {}: {e}", file.display());
-            1
-        }
+        Err(e) => fail(
+            err,
+            &mut rec.error,
+            format!("error: cannot write {}: {e}", file.display()),
+            1,
+        ),
     }
+}
+
+/// `skillgen suggest <path> --json`: same exit codes as [`suggest`]; one JSON object on `out`.
+pub fn suggest_json(
+    path: &Path,
+    search: Option<&dyn WebSearch>,
+    ask: impl Fn(&str, &str) -> Result<String, String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let mut rec = json::SuggestJson::default();
+    let code = json::to_stderr(err, |o, e| suggest_inner(path, search, ask, o, e, &mut rec));
+    rec.ok = code == 0;
+    json::emit(out, "suggest", &rec);
+    code
+}
+
+/// `skillgen create ... --json`: same exit codes as [`create`]; one JSON object on `out`.
+pub fn create_json(
+    args: &CreateArgs,
+    file: &FileConfig,
+    env: &dyn Fn(&str) -> Option<String>,
+    ask: impl Fn(&str, &str) -> Result<String, String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let mut rec = json::CreateJson {
+        dry_run: args.dry_run,
+        ..Default::default()
+    };
+    let code = json::to_stderr(err, |o, e| {
+        create_inner(args, file, env, ask, o, e, &mut rec)
+    });
+    rec.ok = code == 0;
+    json::emit(out, "create", &rec);
+    code
+}
+
+/// `skillgen update <path> [--yes] --json`: same exit codes as [`update`]; one JSON object on `out`.
+pub fn update_json(
+    path: &Path,
+    yes: bool,
+    run: impl FnOnce(&Skill) -> Result<Vec<UpdateItem>, String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let mut rec = json::UpdateJson::default();
+    let code = json::to_stderr(err, |o, e| update_inner(path, yes, run, o, e, &mut rec));
+    rec.ok = code == 0;
+    json::emit(out, "update", &rec);
+    code
 }
 
 #[cfg(test)]
@@ -291,18 +450,43 @@ mod tests {
     }
 
     fn cargs(name: &str, out: &Path) -> CreateArgs {
-        CreateArgs { name: Some(name.into()), purpose: Some("Do things".into()), out: Some(out.display().to_string()), ..Default::default() }
+        CreateArgs {
+            name: Some(name.into()),
+            purpose: Some("Do things".into()),
+            out: Some(out.display().to_string()),
+            ..Default::default()
+        }
     }
 
     fn no_env(_: &str) -> Option<String> {
         None
     }
 
-    fn run_create(args: &CreateArgs, file: &FileConfig, env: &dyn Fn(&str) -> Option<String>, reply: &str) -> (i32, String, String, bool) {
+    fn run_create(
+        args: &CreateArgs,
+        file: &FileConfig,
+        env: &dyn Fn(&str) -> Option<String>,
+        reply: &str,
+    ) -> (i32, String, String, bool) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let called = Cell::new(false);
-        let code = create(args, file, env, |_, _| { called.set(true); Ok(reply.to_string()) }, &mut out, &mut err);
-        (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), called.get())
+        let code = create(
+            args,
+            file,
+            env,
+            |_, _| {
+                called.set(true);
+                Ok(reply.to_string())
+            },
+            &mut out,
+            &mut err,
+        );
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+            called.get(),
+        )
     }
 
     // ---- create: args ----
@@ -310,8 +494,20 @@ mod tests {
     #[test]
     fn parse_create_reads_every_flag() {
         let a = parse_create(&[
-            "--name", "n", "--purpose", "p q", "--stack", "s", "--level", "l", "--language", "es", "--out", "/o",
-            "--overwrite", "--dry-run",
+            "--name",
+            "n",
+            "--purpose",
+            "p q",
+            "--stack",
+            "s",
+            "--level",
+            "l",
+            "--language",
+            "es",
+            "--out",
+            "/o",
+            "--overwrite",
+            "--dry-run",
         ])
         .unwrap();
         assert_eq!(
@@ -350,7 +546,13 @@ mod tests {
         assert_eq!(parse_update(&["a/b"]), Some(("a/b".into(), false)));
         assert_eq!(parse_update(&["a/b", "--yes"]), Some(("a/b".into(), true)));
         assert_eq!(parse_update(&["--yes", "a/b"]), Some(("a/b".into(), true)));
-        for bad in [&[][..], &["--yes"], &["a", "b"], &["a", "--yes", "--yes"], &["a", "--force"]] {
+        for bad in [
+            &[][..],
+            &["--yes"],
+            &["a", "b"],
+            &["a", "--yes", "--yes"],
+            &["a", "--force"],
+        ] {
             assert_eq!(parse_update(bad), None, "{bad:?}");
         }
     }
@@ -360,14 +562,22 @@ mod tests {
     #[test]
     fn create_writes_gentle_skill_prints_lint_and_hint() {
         let d = tempfile::tempdir().unwrap();
-        let (code, out, err, _) = run_create(&cargs("demo", d.path()), &FileConfig::default(), &no_env, &reply());
+        let (code, out, err, _) = run_create(
+            &cargs("demo", d.path()),
+            &FileConfig::default(),
+            &no_env,
+            &reply(),
+        );
         let path = d.path().join("demo").join("SKILL.md");
         assert_eq!(code, 0, "{out}{err}");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("---\nname: demo\ndescription: \"Trigger: demo. Does it.\"\nlicense: Apache-2.0\nmetadata:\n  author: skillgen\n  version: \"1.0\"\n---"), "{text}");
         assert!(text.contains("## References"));
         let lines: Vec<&str> = out.lines().collect();
-        assert!(lines[0].starts_with("summary: 0 errors, 0 warnings, ~"), "{out}");
+        assert!(
+            lines[0].starts_with("summary: 0 errors, 0 warnings, ~"),
+            "{out}"
+        );
         assert_eq!(lines[1], format!("Saved {}", path.display()));
         assert_eq!(lines[2], RELOAD_HINT);
         assert_eq!(err, "");
@@ -380,7 +590,17 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let mut a = cargs("demo", d.path());
         a.stack = Some("clap".into());
-        let code = create(&a, &FileConfig::default(), &no_env, |_, u| { *seen.borrow_mut() = u.to_string(); Ok(reply()) }, &mut out, &mut err);
+        let code = create(
+            &a,
+            &FileConfig::default(),
+            &no_env,
+            |_, u| {
+                *seen.borrow_mut() = u.to_string();
+                Ok(reply())
+            },
+            &mut out,
+            &mut err,
+        );
         assert_eq!(code, 0);
         let u = seen.into_inner();
         for needle in ["demo", "Do things", "clap", "intermediate", "English"] {
@@ -390,7 +610,17 @@ mod tests {
         a.language = Some("Spanish".into());
         a.overwrite = true;
         let seen = std::cell::RefCell::new(String::new());
-        create(&a, &FileConfig::default(), &no_env, |_, u| { *seen.borrow_mut() = u.to_string(); Ok(reply()) }, &mut out, &mut err);
+        create(
+            &a,
+            &FileConfig::default(),
+            &no_env,
+            |_, u| {
+                *seen.borrow_mut() = u.to_string();
+                Ok(reply())
+            },
+            &mut out,
+            &mut err,
+        );
         let u = seen.into_inner();
         assert!(u.contains("expert") && u.contains("Spanish"), "{u}");
     }
@@ -401,17 +631,27 @@ mod tests {
         let path = d.path().join("demo").join("SKILL.md");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "old").unwrap();
-        let (code, out, err, called) = run_create(&cargs("demo", d.path()), &FileConfig::default(), &no_env, &reply());
+        let (code, out, err, called) = run_create(
+            &cargs("demo", d.path()),
+            &FileConfig::default(),
+            &no_env,
+            &reply(),
+        );
         assert_eq!(code, 1, "{out}");
         assert!(!called, "no LLM call when the file already exists");
-        assert!(err.contains("already exists") && err.contains("--overwrite"), "{err}");
+        assert!(
+            err.contains("already exists") && err.contains("--overwrite"),
+            "{err}"
+        );
         assert!(!out.contains(RELOAD_HINT));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
         let mut a = cargs("demo", d.path());
         a.overwrite = true;
         let (code, out, _, _) = run_create(&a, &FileConfig::default(), &no_env, &reply());
         assert_eq!(code, 0, "{out}");
-        assert!(std::fs::read_to_string(&path).unwrap().contains("Trigger: demo"));
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("Trigger: demo"));
         assert!(out.contains(RELOAD_HINT));
     }
 
@@ -422,9 +662,15 @@ mod tests {
         a.dry_run = true;
         let (code, out, err, _) = run_create(&a, &FileConfig::default(), &no_env, &reply());
         assert_eq!(code, 0, "{err}");
-        assert!(out.starts_with("---\nname: demo\n") && out.contains("## References"), "{out}");
+        assert!(
+            out.starts_with("---\nname: demo\n") && out.contains("## References"),
+            "{out}"
+        );
         assert!(!out.contains(RELOAD_HINT) && !err.contains(RELOAD_HINT));
-        assert!(err.contains("summary: 0 errors"), "lint report goes to stderr in a dry run: {err}");
+        assert!(
+            err.contains("summary: 0 errors"),
+            "lint report goes to stderr in a dry run: {err}"
+        );
         assert!(!d.path().join("demo").exists());
     }
 
@@ -432,11 +678,25 @@ mod tests {
     fn create_with_lint_errors_writes_nothing_and_exits_one() {
         let d = tempfile::tempdir().unwrap();
         let big = format!("DESCRIPTION: Trigger: t. d.\n\n{SIX}\n{}", "x".repeat(5000));
-        let (code, out, err, _) = run_create(&cargs("demo", d.path()), &FileConfig::default(), &no_env, &big);
+        let (code, out, err, _) = run_create(
+            &cargs("demo", d.path()),
+            &FileConfig::default(),
+            &no_env,
+            &big,
+        );
         assert_eq!(code, 1);
-        assert!(out.lines().next().unwrap().starts_with("ERROR budget-hard: "), "{out}");
+        assert!(
+            out.lines()
+                .next()
+                .unwrap()
+                .starts_with("ERROR budget-hard: "),
+            "{out}"
+        );
         assert!(out.contains("summary: 1 errors"), "{out}");
-        assert!(err.contains("not written") && err.contains("no interactive confirmation"), "{err}");
+        assert!(
+            err.contains("not written") && err.contains("no interactive confirmation"),
+            "{err}"
+        );
         assert!(!out.contains(RELOAD_HINT));
         assert!(!d.path().join("demo").exists());
     }
@@ -445,11 +705,25 @@ mod tests {
     fn create_validation_errors_exit_two_without_calling_the_llm() {
         let d = tempfile::tempdir().unwrap();
         for (a, needle) in [
-            (CreateArgs { purpose: Some("p".into()), ..cargs("x", d.path()) }.with_name(None), "invalid skill name"),
+            (
+                CreateArgs {
+                    purpose: Some("p".into()),
+                    ..cargs("x", d.path())
+                }
+                .with_name(None),
+                "invalid skill name",
+            ),
             (cargs("Bad Name", d.path()), "invalid skill name"),
-            (CreateArgs { purpose: None, ..cargs("ok", d.path()) }, "purpose must not be empty"),
+            (
+                CreateArgs {
+                    purpose: None,
+                    ..cargs("ok", d.path())
+                },
+                "purpose must not be empty",
+            ),
         ] {
-            let (code, out, err, called) = run_create(&a, &FileConfig::default(), &no_env, &reply());
+            let (code, out, err, called) =
+                run_create(&a, &FileConfig::default(), &no_env, &reply());
             assert_eq!((code, out.as_str(), called), (2, "", false), "{err}");
             assert!(err.contains(needle), "{err}");
         }
@@ -466,10 +740,24 @@ mod tests {
     fn create_llm_or_reply_failure_exits_one() {
         let d = tempfile::tempdir().unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = create(&cargs("demo", d.path()), &FileConfig::default(), &no_env, |_, _| Err("LLM_API_KEY is not set".into()), &mut out, &mut err);
+        let code = create(
+            &cargs("demo", d.path()),
+            &FileConfig::default(),
+            &no_env,
+            |_, _| Err("LLM_API_KEY is not set".into()),
+            &mut out,
+            &mut err,
+        );
         assert_eq!(code, 1);
-        assert!(String::from_utf8(err).unwrap().contains("LLM_API_KEY is not set"));
-        let (code, _, err, _) = run_create(&cargs("demo", d.path()), &FileConfig::default(), &no_env, "no description");
+        assert!(String::from_utf8(err)
+            .unwrap()
+            .contains("LLM_API_KEY is not set"));
+        let (code, _, err, _) = run_create(
+            &cargs("demo", d.path()),
+            &FileConfig::default(),
+            &no_env,
+            "no description",
+        );
         assert_eq!(code, 1);
         assert!(err.contains("DESCRIPTION"), "{err}");
         assert!(!d.path().join("demo").exists());
@@ -478,8 +766,16 @@ mod tests {
     #[test]
     fn create_out_flag_beats_env_toml_and_default() {
         let d = tempfile::tempdir().unwrap();
-        let (flag, envd, toml, home) = (d.path().join("flag"), d.path().join("env"), d.path().join("toml"), d.path().join("home"));
-        let file = FileConfig { out_dir: Some(toml.display().to_string()), ..Default::default() };
+        let (flag, envd, toml, home) = (
+            d.path().join("flag"),
+            d.path().join("env"),
+            d.path().join("toml"),
+            d.path().join("home"),
+        );
+        let file = FileConfig {
+            out_dir: Some(toml.display().to_string()),
+            ..Default::default()
+        };
         let (e, h) = (envd.display().to_string(), home.display().to_string());
         let env = move |k: &str| match k {
             "SKILLGEN_OUT_DIR" => Some(e.clone()),
@@ -496,7 +792,10 @@ mod tests {
         let only_home = move |k: &str| (k == "HOME").then(|| h.clone());
         assert_eq!(run_create(&a, &file, &only_home, &reply()).0, 0);
         assert!(toml.join("demo/SKILL.md").exists());
-        assert_eq!(run_create(&a, &FileConfig::default(), &only_home, &reply()).0, 0);
+        assert_eq!(
+            run_create(&a, &FileConfig::default(), &only_home, &reply()).0,
+            0
+        );
         assert!(home.join(".agents/skills/demo/SKILL.md").exists());
     }
 
@@ -513,16 +812,30 @@ mod tests {
     }
 
     fn claim(subject: &str, text: &str) -> Claim {
-        Claim { text: text.into(), registry: "crates.io".into(), subject: subject.into(), stated_version: "3".into() }
+        Claim {
+            text: text.into(),
+            registry: "crates.io".into(),
+            subject: subject.into(),
+            stated_version: "3".into(),
+        }
     }
 
     fn outdated(subject: &str, text: &str, new: Option<&str>) -> UpdateItem {
         let c = claim(subject, text);
         let url = format!("https://crates.io/crates/{subject}");
-        let change = new.map(|n| Change { claim: c.clone(), old: text.into(), new: n.into(), source_url: url.clone() });
+        let change = new.map(|n| Change {
+            claim: c.clone(),
+            old: text.into(),
+            new: n.into(),
+            source_url: url.clone(),
+        });
         UpdateItem {
             claim: c,
-            verdict: Verdict::Outdated { latest: "4.6.10".into(), source_url: url, note: None },
+            verdict: Verdict::Outdated {
+                latest: "4.6.10".into(),
+                source_url: url,
+                note: None,
+            },
             accepted: change.is_some(),
             error: change.is_none().then(|| "model down".into()),
             change,
@@ -532,15 +845,36 @@ mod tests {
     fn items() -> Vec<UpdateItem> {
         vec![
             outdated("clap", "Use clap 3 for args.", Some("Use clap 4 for args.")),
-            UpdateItem { claim: claim("tokio", "x"), verdict: Verdict::Unverified { reason: "no source".into() }, change: None, error: None, accepted: false },
+            UpdateItem {
+                claim: claim("tokio", "x"),
+                verdict: Verdict::Unverified {
+                    reason: "no source".into(),
+                },
+                change: None,
+                error: None,
+                accepted: false,
+            },
             outdated("react", "Use react 17 for UI.", None),
         ]
     }
 
     fn run_update(path: &Path, yes: bool, items: Vec<UpdateItem>) -> (i32, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = update(path, yes, |s| { assert_eq!(s.name, "demo"); Ok(items) }, &mut out, &mut err);
-        (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+        let code = update(
+            path,
+            yes,
+            |s| {
+                assert_eq!(s.name, "demo");
+                Ok(items)
+            },
+            &mut out,
+            &mut err,
+        );
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
     }
 
     #[test]
@@ -551,12 +885,21 @@ mod tests {
         for row in items().iter().map(crate::update::item_row) {
             assert!(out.contains(&row), "{out} lacks {row}");
         }
-        assert!(out.contains("      source: https://crates.io/crates/clap"), "{out}");
-        assert!(out.contains("\n- Use clap 3 for args.\n+ Use clap 4 for args.\n"), "{out}");
+        assert!(
+            out.contains("      source: https://crates.io/crates/clap"),
+            "{out}"
+        );
+        assert!(
+            out.contains("\n- Use clap 3 for args.\n+ Use clap 4 for args.\n"),
+            "{out}"
+        );
         assert!(out.contains("\n  Use react 17 for UI.\n"), "{out}");
         assert_eq!(out.lines().last().unwrap(), "dry run: pass --yes to write");
         assert!(!out.contains(RELOAD_HINT));
-        assert_eq!(std::fs::read_to_string(folder.join("SKILL.md")).unwrap(), RAW);
+        assert_eq!(
+            std::fs::read_to_string(folder.join("SKILL.md")).unwrap(),
+            RAW
+        );
     }
 
     #[test]
@@ -566,10 +909,19 @@ mod tests {
         let (code, out, err) = run_update(&file, true, items());
         assert_eq!(code, 0, "{err}");
         let written = std::fs::read_to_string(&file).unwrap();
-        assert!(written.contains("Use clap 4 for args.") && written.contains("Use react 17 for UI."), "{written}");
+        assert!(
+            written.contains("Use clap 4 for args.") && written.contains("Use react 17 for UI."),
+            "{written}"
+        );
         assert!(written.starts_with("---\nname: demo\ndescription: \"Demo\"\nlicense: MIT\nx-custom: keep me\nmetadata:\n  author: jane\n"), "{written}");
         let tail: Vec<&str> = out.lines().rev().take(2).collect();
-        assert_eq!(tail, [RELOAD_HINT.to_string(), format!("Updated {}", file.display())]);
+        assert_eq!(
+            tail,
+            [
+                RELOAD_HINT.to_string(),
+                format!("Updated {}", file.display())
+            ]
+        );
         assert!(!out.contains("dry run"));
     }
 
@@ -581,11 +933,18 @@ mod tests {
             assert_eq!(code, 0);
             assert!(out.contains("Nothing to update"), "{out}");
             assert!(!out.contains(RELOAD_HINT) && !out.contains("dry run"));
-            let (code, out, _) = run_update(&folder, yes, vec![items()[1].clone(), items()[2].clone()]);
+            let (code, out, _) =
+                run_update(&folder, yes, vec![items()[1].clone(), items()[2].clone()]);
             assert_eq!(code, 0);
-            assert!(out.contains("Nothing to update") && out.contains("tokio"), "{out}");
+            assert!(
+                out.contains("Nothing to update") && out.contains("tokio"),
+                "{out}"
+            );
         }
-        assert_eq!(std::fs::read_to_string(folder.join("SKILL.md")).unwrap(), RAW);
+        assert_eq!(
+            std::fs::read_to_string(folder.join("SKILL.md")).unwrap(),
+            RAW
+        );
     }
 
     #[test]
@@ -593,7 +952,16 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let called = Cell::new(false);
-        let code = update(&d.path().join("missing"), true, |_| { called.set(true); Ok(vec![]) }, &mut out, &mut err);
+        let code = update(
+            &d.path().join("missing"),
+            true,
+            |_| {
+                called.set(true);
+                Ok(vec![])
+            },
+            &mut out,
+            &mut err,
+        );
         assert_eq!((code, called.get()), (2, false));
         assert!(String::from_utf8(err).unwrap().starts_with("cannot read "));
         let bad = d.path().join("bad");
@@ -603,17 +971,35 @@ mod tests {
         assert_eq!(code, 1, "{err}");
         let (_d2, folder) = setup();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = update(&folder, true, |_| Err("LLM_API_KEY is not set".into()), &mut out, &mut err);
+        let code = update(
+            &folder,
+            true,
+            |_| Err("LLM_API_KEY is not set".into()),
+            &mut out,
+            &mut err,
+        );
         assert_eq!(code, 1);
-        assert!(String::from_utf8(err).unwrap().contains("LLM_API_KEY is not set"));
-        assert_eq!(std::fs::read_to_string(folder.join("SKILL.md")).unwrap(), RAW);
+        assert!(String::from_utf8(err)
+            .unwrap()
+            .contains("LLM_API_KEY is not set"));
+        assert_eq!(
+            std::fs::read_to_string(folder.join("SKILL.md")).unwrap(),
+            RAW
+        );
     }
 
     struct FakeCrates;
     impl Source for FakeCrates {
-        fn name(&self) -> &'static str { "crates.io" }
+        fn name(&self) -> &'static str {
+            "crates.io"
+        }
         fn lookup(&self, subject: &str) -> Result<Option<Finding>, ResearchError> {
-            Ok(Some(Finding { subject: subject.into(), latest: "4.6.10".into(), source_url: format!("https://crates.io/crates/{subject}"), note: None }))
+            Ok(Some(Finding {
+                subject: subject.into(),
+                latest: "4.6.10".into(),
+                source_url: format!("https://crates.io/crates/{subject}"),
+                note: None,
+            }))
         }
     }
 
@@ -621,14 +1007,28 @@ mod tests {
 
     struct FakeWeb(Vec<skillgen_research::Hit>);
     impl WebSearch for FakeWeb {
-        fn search(&self, _q: &str, _n: usize) -> Result<Vec<skillgen_research::Hit>, ResearchError> {
+        fn search(
+            &self,
+            _q: &str,
+            _n: usize,
+        ) -> Result<Vec<skillgen_research::Hit>, ResearchError> {
             Ok(self.0.clone())
         }
     }
     fn web() -> FakeWeb {
         FakeWeb(vec![
-            skillgen_research::Hit { title: "Clap guide".into(), url: "https://hit.test/1".into(), content: "completions".into(), score: None },
-            skillgen_research::Hit { title: "Errors".into(), url: "https://hit.test/2".into(), content: "thiserror".into(), score: None },
+            skillgen_research::Hit {
+                title: "Clap guide".into(),
+                url: "https://hit.test/1".into(),
+                content: "completions".into(),
+                score: None,
+            },
+            skillgen_research::Hit {
+                title: "Errors".into(),
+                url: "https://hit.test/2".into(),
+                content: "thiserror".into(),
+                score: None,
+            },
         ])
     }
     const TOPICS: &str = r#"[
@@ -644,18 +1044,42 @@ mod tests {
         while let Some(d) = stack.pop() {
             for e in std::fs::read_dir(&d).unwrap() {
                 let p = e.unwrap().path();
-                if p.is_dir() { stack.push(p.clone()); out.push((p, vec![])); } else { let b = std::fs::read(&p).unwrap(); out.push((p, b)); }
+                if p.is_dir() {
+                    stack.push(p.clone());
+                    out.push((p, vec![]));
+                } else {
+                    let b = std::fs::read(&p).unwrap();
+                    out.push((p, b));
+                }
             }
         }
         out.sort();
         out
     }
 
-    fn run_suggest(path: &Path, search: Option<&dyn WebSearch>, reply: Result<&str, &str>) -> (i32, String, String, usize) {
+    fn run_suggest(
+        path: &Path,
+        search: Option<&dyn WebSearch>,
+        reply: Result<&str, &str>,
+    ) -> (i32, String, String, usize) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let calls = Cell::new(0);
-        let code = suggest(path, search, |_, _| { calls.set(calls.get() + 1); reply.map(str::to_string).map_err(str::to_string) }, &mut out, &mut err);
-        (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), calls.get())
+        let code = suggest(
+            path,
+            search,
+            |_, _| {
+                calls.set(calls.get() + 1);
+                reply.map(str::to_string).map_err(str::to_string)
+            },
+            &mut out,
+            &mut err,
+        );
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+            calls.get(),
+        )
     }
 
     #[test]
@@ -673,7 +1097,10 @@ mod tests {
         let (code, out, err, calls) = run_suggest(&folder, None, Ok(TOPICS));
         assert_eq!((code, out.as_str(), calls), (1, "", 0));
         assert_eq!(err, format!("{SUGGEST_NEEDS_TAVILY}\n"));
-        assert_eq!(SUGGEST_NEEDS_TAVILY, "suggest needs TAVILY_API_KEY (web search is the market source)");
+        assert_eq!(
+            SUGGEST_NEEDS_TAVILY,
+            "suggest needs TAVILY_API_KEY (web search is the market source)"
+        );
         assert_eq!(snapshot(d.path()), before);
     }
 
@@ -700,7 +1127,8 @@ mod tests {
     fn suggest_with_no_topics_says_so_and_exits_zero() {
         let (d, folder) = setup();
         let before = snapshot(d.path());
-        let only_invented = r#"[{"title":"Invented","why":"w","evidence_url":"https://made.up/page"}]"#;
+        let only_invented =
+            r#"[{"title":"Invented","why":"w","evidence_url":"https://made.up/page"}]"#;
         let (code, out, err, _) = run_suggest(&folder, Some(&web()), Ok(only_invented));
         assert_eq!((code, err.as_str()), (0, ""));
         assert_eq!(out, format!("{NO_NEW_TOPICS}\nSuggestions: none\n"));
@@ -713,16 +1141,23 @@ mod tests {
         let before = snapshot(d.path());
         let (code, out, err, _) = run_suggest(&folder, Some(&web()), Err("LLM_API_KEY is not set"));
         assert_eq!((code, out.as_str()), (1, ""));
-        assert!(err.starts_with("error: ") && err.contains("LLM_API_KEY is not set"), "{err}");
+        assert!(
+            err.starts_with("error: ") && err.contains("LLM_API_KEY is not set"),
+            "{err}"
+        );
         let (code, _, err, _) = run_suggest(&folder, Some(&web()), Ok("not json"));
         assert_eq!(code, 1, "{err}");
         let (code, _, err, _) = run_suggest(&folder, Some(&FakeWeb(vec![])), Ok(TOPICS));
         assert!(code == 1 && err.contains("no results"), "{err}");
-        let (code, out, err, calls) = run_suggest(&d.path().join("missing"), Some(&web()), Ok(TOPICS));
+        let (code, out, err, calls) =
+            run_suggest(&d.path().join("missing"), Some(&web()), Ok(TOPICS));
         assert_eq!((code, out.as_str(), calls), (2, "", 0));
         assert!(err.starts_with("cannot read "), "{err}");
         // An unreadable path is a usage problem even without the key.
-        assert_eq!(run_suggest(&d.path().join("missing"), None, Ok(TOPICS)).0, 2);
+        assert_eq!(
+            run_suggest(&d.path().join("missing"), None, Ok(TOPICS)).0,
+            2
+        );
         let bad = d.path().join("bad");
         std::fs::create_dir_all(&bad).unwrap();
         std::fs::write(bad.join("SKILL.md"), "no frontmatter").unwrap();
@@ -744,11 +1179,419 @@ mod tests {
         };
         let sources: Vec<Box<dyn Source>> = vec![Box::new(FakeCrates)];
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = update(&folder, true, |s| skillgen_update::run_update_with_web(s, ask, &sources, None), &mut out, &mut err);
+        let code = update(
+            &folder,
+            true,
+            |s| skillgen_update::run_update_with_web(s, ask, &sources, None),
+            &mut out,
+            &mut err,
+        );
         let out = String::from_utf8(out).unwrap();
         assert_eq!(code, 0, "{out}");
-        assert!(out.contains("clap (crates.io): 3 -> 4.6.10 · outdated") && out.contains("source: https://crates.io/crates/clap"), "{out}");
+        assert!(
+            out.contains("clap (crates.io): 3 -> 4.6.10 · outdated")
+                && out.contains("source: https://crates.io/crates/clap"),
+            "{out}"
+        );
         let written = std::fs::read_to_string(folder.join("SKILL.md")).unwrap();
-        assert!(written.contains("Use clap 4 for args.") && written.contains("x-custom: keep me"), "{written}");
+        assert!(
+            written.contains("Use clap 4 for args.") && written.contains("x-custom: keep me"),
+            "{written}"
+        );
+    }
+
+    // ---- --json ----
+
+    use crate::json::test_support::{keys_of, one_object, sorted};
+    use serde_json::Value;
+
+    const CREATE_KEYS: &[&str] = &["ok", "path", "written", "dry_run", "lint", "error"];
+    const UPDATE_KEYS: &[&str] = &["ok", "path", "written", "items", "diff", "error"];
+    const ITEM_KEYS: &[&str] = &[
+        "subject",
+        "registry",
+        "stated",
+        "verdict",
+        "latest",
+        "source_url",
+        "reason",
+        "changed",
+        "old",
+        "new",
+    ];
+    const SUGGEST_KEYS: &[&str] = &["ok", "path", "suggestions", "error"];
+
+    fn run_create_json(args: &CreateArgs, reply: &str) -> (i32, String, String, bool) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let called = Cell::new(false);
+        let code = create_json(
+            args,
+            &FileConfig::default(),
+            &no_env,
+            |_, _| {
+                called.set(true);
+                Ok(reply.to_string())
+            },
+            &mut out,
+            &mut err,
+        );
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+            called.get(),
+        )
+    }
+
+    #[test]
+    fn create_json_writes_and_emits_one_object_with_lint() {
+        let d = tempfile::tempdir().unwrap();
+        let (code, out, err, _) = run_create_json(&cargs("demo", d.path()), &reply());
+        let path = d.path().join("demo").join("SKILL.md");
+        assert_eq!(code, 0, "{out}{err}");
+        let v = one_object(&out, "create", CREATE_KEYS);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["path"], path.display().to_string());
+        assert_eq!(
+            (
+                v["written"].clone(),
+                v["dry_run"].clone(),
+                v["error"].clone()
+            ),
+            (Value::Bool(true), Value::Bool(false), Value::Null)
+        );
+        assert_eq!(
+            keys_of(&v["lint"]),
+            sorted(&["errors", "warnings", "tokens", "findings"])
+        );
+        assert_eq!(
+            (v["lint"]["errors"].as_u64(), v["lint"]["warnings"].as_u64()),
+            (Some(0), Some(0))
+        );
+        assert!(v["lint"]["tokens"].as_u64().unwrap() > 0);
+        assert!(v["lint"]["findings"].as_array().unwrap().is_empty());
+        assert!(path.exists());
+        // The human text moved to stderr, unchanged.
+        assert!(
+            err.contains("summary: 0 errors, 0 warnings")
+                && err.contains(&format!("Saved {}", path.display()))
+                && err.contains(RELOAD_HINT),
+            "{err}"
+        );
+        // Text mode is unchanged.
+        let d2 = tempfile::tempdir().unwrap();
+        let (code, out, _, _) = run_create(
+            &cargs("demo", d2.path()),
+            &FileConfig::default(),
+            &no_env,
+            &reply(),
+        );
+        assert_eq!(code, 0);
+        assert!(
+            out.starts_with("summary: 0 errors") && out.contains("Saved ") && !out.contains('{'),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn create_json_dry_run_writes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = cargs("demo", d.path());
+        a.dry_run = true;
+        let (code, out, err, _) = run_create_json(&a, &reply());
+        assert_eq!(code, 0, "{err}");
+        let v = one_object(&out, "create", CREATE_KEYS);
+        assert_eq!(
+            (v["ok"].clone(), v["dry_run"].clone(), v["written"].clone()),
+            (Value::Bool(true), Value::Bool(true), Value::Bool(false))
+        );
+        assert!(
+            err.contains("name: demo") && err.contains("summary: 0 errors"),
+            "{err}"
+        );
+        assert!(!d.path().join("demo").exists());
+    }
+
+    #[test]
+    fn create_json_lint_errors_are_ok_false_exit_one_with_findings() {
+        let d = tempfile::tempdir().unwrap();
+        let big = format!("DESCRIPTION: Trigger: t. d.\n\n{SIX}\n{}", "x".repeat(5000));
+        let (code, out, err, _) = run_create_json(&cargs("demo", d.path()), &big);
+        assert_eq!(code, 1, "{err}");
+        let v = one_object(&out, "create", CREATE_KEYS);
+        assert_eq!(
+            (v["ok"].clone(), v["written"].clone()),
+            (Value::Bool(false), Value::Bool(false))
+        );
+        assert!(
+            v["error"].as_str().unwrap().contains("not written"),
+            "{out}"
+        );
+        assert_eq!(v["lint"]["errors"], 1);
+        let f = &v["lint"]["findings"][0];
+        assert_eq!(keys_of(f), sorted(&["severity", "code", "message"]));
+        assert_eq!(
+            (f["severity"].as_str(), f["code"].as_str()),
+            (Some("error"), Some("budget-hard"))
+        );
+        assert!(!f["message"].as_str().unwrap().is_empty());
+        assert!(
+            err.contains("ERROR budget-hard: ") && err.contains("error: not written"),
+            "{err}"
+        );
+        assert!(!d.path().join("demo").exists());
+    }
+
+    #[test]
+    fn create_json_refusals_set_error_and_keep_exit_codes() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("demo").join("SKILL.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "old").unwrap();
+        let (code, out, err, called) = run_create_json(&cargs("demo", d.path()), &reply());
+        assert_eq!((code, called), (1, false));
+        let v = one_object(&out, "create", CREATE_KEYS);
+        assert_eq!(
+            (v["ok"].clone(), v["written"].clone(), v["lint"].clone()),
+            (Value::Bool(false), Value::Bool(false), Value::Null)
+        );
+        assert_eq!(v["path"], path.display().to_string());
+        assert!(
+            v["error"].as_str().unwrap().contains("already exists"),
+            "{out}"
+        );
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        let (code, out, err, called) = run_create_json(&cargs("Bad Name", d.path()), &reply());
+        assert_eq!((code, called), (2, false));
+        let v = one_object(&out, "create", CREATE_KEYS);
+        assert_eq!(
+            (v["ok"].clone(), v["path"].clone()),
+            (Value::Bool(false), Value::Null)
+        );
+        assert!(
+            v["error"].as_str().unwrap().contains("invalid skill name")
+                && err.contains("invalid skill name"),
+            "{out}{err}"
+        );
+    }
+
+    fn run_update_json(path: &Path, yes: bool, items: Vec<UpdateItem>) -> (i32, String, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = update_json(path, yes, |_| Ok(items), &mut out, &mut err);
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
+    }
+
+    #[test]
+    fn update_json_without_yes_reports_items_and_diff_and_never_writes() {
+        let (_d, folder) = setup();
+        let (code, out, err) = run_update_json(&folder, false, items());
+        assert_eq!(code, 0, "{err}");
+        let v = one_object(&out, "update", UPDATE_KEYS);
+        assert_eq!(
+            (v["ok"].clone(), v["written"].clone(), v["error"].clone()),
+            (Value::Bool(true), Value::Bool(false), Value::Null)
+        );
+        assert_eq!(v["path"], folder.join("SKILL.md").display().to_string());
+        let items = v["items"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        for i in items {
+            assert_eq!(keys_of(i), sorted(ITEM_KEYS));
+        }
+        assert_eq!(items[0]["subject"], "clap");
+        assert_eq!(items[0]["registry"], "crates.io");
+        assert_eq!(items[0]["stated"], "3");
+        assert_eq!(items[0]["verdict"], "outdated");
+        assert_eq!(items[0]["latest"], "4.6.10");
+        assert_eq!(items[0]["source_url"], "https://crates.io/crates/clap");
+        assert_eq!(
+            (items[0]["changed"].clone(), items[0]["reason"].clone()),
+            (Value::Bool(true), Value::Null)
+        );
+        assert_eq!(
+            (items[0]["old"].as_str(), items[0]["new"].as_str()),
+            (Some("Use clap 3 for args."), Some("Use clap 4 for args."))
+        );
+        assert_eq!(
+            (items[1]["verdict"].as_str(), items[1]["reason"].as_str()),
+            (Some("unverified"), Some("no source"))
+        );
+        assert_eq!(
+            (
+                items[1]["latest"].clone(),
+                items[1]["source_url"].clone(),
+                items[1]["changed"].clone()
+            ),
+            (Value::Null, Value::Null, Value::Bool(false))
+        );
+        assert_eq!(
+            (
+                items[2]["verdict"].as_str(),
+                items[2]["reason"].as_str(),
+                items[2]["changed"].as_bool()
+            ),
+            (Some("outdated"), Some("model down"), Some(false))
+        );
+        assert_eq!(
+            (items[2]["old"].clone(), items[2]["new"].clone()),
+            (Value::Null, Value::Null)
+        );
+        let diff = v["diff"].as_str().unwrap();
+        assert!(
+            diff.starts_with("--- ") && diff.contains("\n+++ ") && diff.contains("\n@@ -"),
+            "{diff}"
+        );
+        assert!(
+            diff.contains("\n-Use clap 3 for args.\n+Use clap 4 for args.\n")
+                && diff.contains("\n Use react 17 for UI.\n"),
+            "{diff}"
+        );
+        assert!(
+            err.contains("dry run: pass --yes to write") && err.contains("- Use clap 3 for args."),
+            "{err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.join("SKILL.md")).unwrap(),
+            RAW
+        );
+    }
+
+    #[test]
+    fn update_json_with_yes_writes_and_nothing_to_update_has_empty_diff() {
+        let (_d, folder) = setup();
+        let (code, out, err) = run_update_json(&folder, true, items());
+        assert_eq!(code, 0, "{err}");
+        let v = one_object(&out, "update", UPDATE_KEYS);
+        assert_eq!(
+            (v["ok"].clone(), v["written"].clone()),
+            (Value::Bool(true), Value::Bool(true))
+        );
+        assert!(std::fs::read_to_string(folder.join("SKILL.md"))
+            .unwrap()
+            .contains("Use clap 4 for args."));
+        assert!(
+            err.contains("Updated ") && err.contains(RELOAD_HINT),
+            "{err}"
+        );
+        let (_d, folder) = setup();
+        for yes in [false, true] {
+            let (code, out, err) = run_update_json(&folder, yes, vec![]);
+            assert_eq!(code, 0);
+            let v = one_object(&out, "update", UPDATE_KEYS);
+            assert_eq!(
+                (v["ok"].clone(), v["written"].clone(), v["diff"].clone()),
+                (Value::Bool(true), Value::Bool(false), Value::from(""))
+            );
+            assert!(v["items"].as_array().unwrap().is_empty());
+            assert!(err.contains("Nothing to update"), "{err}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(folder.join("SKILL.md")).unwrap(),
+            RAW
+        );
+    }
+
+    #[test]
+    fn update_json_failures_keep_exit_codes_and_set_error() {
+        let d = tempfile::tempdir().unwrap();
+        let (code, out, err) = run_update_json(&d.path().join("missing"), true, vec![]);
+        assert_eq!(code, 2);
+        let v = one_object(&out, "update", UPDATE_KEYS);
+        assert_eq!(v["ok"], false);
+        assert!(
+            v["error"].as_str().unwrap().starts_with("cannot read ")
+                && err.starts_with("cannot read "),
+            "{out}{err}"
+        );
+        let (_d2, folder) = setup();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = update_json(
+            &folder,
+            true,
+            |_| Err("LLM_API_KEY is not set".into()),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 1);
+        let v = one_object(&String::from_utf8(out).unwrap(), "update", UPDATE_KEYS);
+        assert_eq!(
+            (v["ok"].clone(), v["written"].clone()),
+            (Value::Bool(false), Value::Bool(false))
+        );
+        assert_eq!(v["error"], "analysis failed: LLM_API_KEY is not set");
+        assert_eq!(
+            std::fs::read_to_string(folder.join("SKILL.md")).unwrap(),
+            RAW
+        );
+    }
+
+    fn run_suggest_json(
+        path: &Path,
+        search: Option<&dyn WebSearch>,
+        reply: &str,
+    ) -> (i32, String, String, usize) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let calls = Cell::new(0);
+        let code = suggest_json(
+            path,
+            search,
+            |_, _| {
+                calls.set(calls.get() + 1);
+                Ok(reply.to_string())
+            },
+            &mut out,
+            &mut err,
+        );
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+            calls.get(),
+        )
+    }
+
+    #[test]
+    fn suggest_json_lists_cited_topics_and_writes_nothing() {
+        let (d, folder) = setup();
+        let before = snapshot(d.path());
+        let (code, out, err, _) = run_suggest_json(&folder, Some(&web()), TOPICS);
+        assert_eq!(code, 0, "{err}");
+        let v = one_object(&out, "suggest", SUGGEST_KEYS);
+        assert_eq!(
+            (v["ok"].clone(), v["error"].clone()),
+            (Value::Bool(true), Value::Null)
+        );
+        assert_eq!(v["path"], folder.join("SKILL.md").display().to_string());
+        let s = v["suggestions"].as_array().unwrap();
+        assert_eq!(s.len(), 2);
+        assert_eq!(keys_of(&s[0]), sorted(&["title", "why", "evidence_url"]));
+        assert_eq!(
+            (s[0]["title"].as_str(), s[0]["evidence_url"].as_str()),
+            (Some("Shell completions"), Some("https://hit.test/1"))
+        );
+        assert_eq!(s[1]["why"], "libraries prefer thiserror");
+        assert!(err.contains("Suggestions: 2 topics"), "{err}");
+        assert_eq!(snapshot(d.path()), before);
+    }
+
+    #[test]
+    fn suggest_json_without_tavily_or_path_keeps_exit_codes() {
+        let (d, folder) = setup();
+        let (code, out, err, calls) = run_suggest_json(&folder, None, TOPICS);
+        assert_eq!((code, calls), (1, 0));
+        let v = one_object(&out, "suggest", SUGGEST_KEYS);
+        assert_eq!(
+            (v["ok"].clone(), v["error"].as_str()),
+            (Value::Bool(false), Some(SUGGEST_NEEDS_TAVILY))
+        );
+        assert!(v["suggestions"].as_array().unwrap().is_empty());
+        assert_eq!(err, format!("{SUGGEST_NEEDS_TAVILY}\n"));
+        let (code, out, _, _) = run_suggest_json(&d.path().join("missing"), Some(&web()), TOPICS);
+        assert_eq!(code, 2);
+        assert_eq!(one_object(&out, "suggest", SUGGEST_KEYS)["ok"], false);
     }
 }

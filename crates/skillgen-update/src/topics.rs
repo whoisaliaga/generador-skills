@@ -30,7 +30,11 @@ fn clip(text: &str, max: usize) -> &str {
 
 /// Deterministic query: `"{name} {first 80 chars of description} best practices 2026"`.
 pub fn topics_query(skill: &Skill) -> String {
-    format!("{} {} best practices 2026", skill.name, clip(&skill.description, 80))
+    format!(
+        "{} {} best practices 2026",
+        skill.name,
+        clip(&skill.description, 80)
+    )
 }
 
 /// System and user prompt asking for at most `MAX_TOPICS` uncovered topics as a JSON array.
@@ -43,9 +47,19 @@ exactly; never cite any other URL. Reply with ONLY a JSON array (no prose) of ob
 {{\"title\": short topic name, \"why\": one-line reason, \"evidence_url\": the source url}}. \
 If the sources show nothing new, reply with []."
     );
-    let mut user = format!("Skill `{}`:\n\n{}\n\nSearch results:\n", skill.name, clip(&skill.body, MAX_BODY_CHARS));
+    let mut user = format!(
+        "Skill `{}`:\n\n{}\n\nSearch results:\n",
+        skill.name,
+        clip(&skill.body, MAX_BODY_CHARS)
+    );
     for (i, h) in hits.iter().enumerate() {
-        user.push_str(&format!("[{}] {}\nurl: {}\n{}\n\n", i + 1, h.title, h.url, clip(&h.content, MAX_HIT_CHARS)));
+        user.push_str(&format!(
+            "[{}] {}\nurl: {}\n{}\n\n",
+            i + 1,
+            h.title,
+            h.url,
+            clip(&h.content, MAX_HIT_CHARS)
+        ));
     }
     (system, user)
 }
@@ -59,24 +73,41 @@ pub fn parse_topics(reply: &str, hits: &[Hit]) -> Result<Vec<TopicSuggestion>, S
         text = text.split_once('\n').map_or("", |(_, rest)| rest);
         text = text.trim_end().strip_suffix("```").unwrap_or(text);
     }
-    let v: serde_json::Value =
-        serde_json::from_str(text.trim()).map_err(|_| "topics reply is not valid JSON".to_string())?;
+    let v: serde_json::Value = serde_json::from_str(text.trim())
+        .map_err(|_| "topics reply is not valid JSON".to_string())?;
     let items = v.as_array().ok_or("topics reply must be a JSON array")?;
-    let field = |i: &serde_json::Value, k: &str| i.get(k).and_then(|x| x.as_str()).map(str::trim).filter(|x| !x.is_empty()).map(str::to_string);
+    let field = |i: &serde_json::Value, k: &str| {
+        i.get(k)
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .map(str::to_string)
+    };
     let mut out: Vec<TopicSuggestion> = Vec::new();
     for i in items {
         if out.len() == MAX_TOPICS {
             break;
         }
-        let (Some(title), Some(why), Some(url)) = (field(i, "title"), field(i, "why"), field(i, "evidence_url")) else { continue };
+        let (Some(title), Some(why), Some(url)) =
+            (field(i, "title"), field(i, "why"), field(i, "evidence_url"))
+        else {
+            continue;
+        };
         // Only a URL that came back from the search counts; an invented page is dropped.
         if !hits.iter().any(|h| h.url == url) {
             continue;
         }
-        if out.iter().any(|t| t.evidence_url == url && t.title == title) {
+        if out
+            .iter()
+            .any(|t| t.evidence_url == url && t.title == title)
+        {
             continue;
         }
-        out.push(TopicSuggestion { title, why, evidence_url: url });
+        out.push(TopicSuggestion {
+            title,
+            why,
+            evidence_url: url,
+        });
     }
     Ok(out)
 }
@@ -88,7 +119,9 @@ pub fn suggest_topics(
     search: &dyn WebSearch,
     ask: impl Fn(&str, &str) -> Result<String, String>,
 ) -> Result<Vec<TopicSuggestion>, String> {
-    let hits = search.search(&topics_query(skill), MAX_HITS).map_err(|e| format!("web search failed: {e}"))?;
+    let hits = search
+        .search(&topics_query(skill), MAX_HITS)
+        .map_err(|e| format!("web search failed: {e}"))?;
     if hits.is_empty() {
         return Err("web search returned no results".into());
     }
@@ -113,10 +146,20 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     fn skill() -> Skill {
-        Skill::new("rust-cli", "Build command line tools in Rust with clap", "Use clap 4 for args.\n\nPrint errors with anyhow.").unwrap()
+        Skill::new(
+            "rust-cli",
+            "Build command line tools in Rust with clap",
+            "Use clap 4 for args.\n\nPrint errors with anyhow.",
+        )
+        .unwrap()
     }
     fn hit(n: usize) -> Hit {
-        Hit { title: format!("Page {n}"), url: format!("https://hit.test/{n}"), content: format!("content of page {n}"), score: None }
+        Hit {
+            title: format!("Page {n}"),
+            url: format!("https://hit.test/{n}"),
+            content: format!("content of page {n}"),
+            score: None,
+        }
     }
     fn hits() -> Vec<Hit> {
         (1..=3).map(hit).collect()
@@ -127,36 +170,70 @@ mod tests {
         queries: RefCell<Vec<(String, usize)>>,
     }
     impl FakeSearch {
-        fn ok(h: Vec<Hit>) -> Self { Self { out: Ok(h), queries: RefCell::new(vec![]) } }
+        fn ok(h: Vec<Hit>) -> Self {
+            Self {
+                out: Ok(h),
+                queries: RefCell::new(vec![]),
+            }
+        }
     }
     impl WebSearch for FakeSearch {
         fn search(&self, query: &str, max_results: usize) -> Result<Vec<Hit>, ResearchError> {
             self.queries.borrow_mut().push((query.into(), max_results));
             match &self.out {
                 Ok(h) => Ok(h.clone()),
-                Err(s) => Err(ResearchError::Http { status: *s, url: "http://127.0.0.1/search".into() }),
+                Err(s) => Err(ResearchError::Http {
+                    status: *s,
+                    url: "http://127.0.0.1/search".into(),
+                }),
             }
         }
     }
 
     fn topic(title: &str, why: &str, url: &str) -> TopicSuggestion {
-        TopicSuggestion { title: title.into(), why: why.into(), evidence_url: url.into() }
+        TopicSuggestion {
+            title: title.into(),
+            why: why.into(),
+            evidence_url: url.into(),
+        }
     }
 
     #[test]
     fn query_is_deterministic_and_uses_80_chars_of_description() {
-        assert_eq!(topics_query(&skill()), "rust-cli Build command line tools in Rust with clap best practices 2026");
+        assert_eq!(
+            topics_query(&skill()),
+            "rust-cli Build command line tools in Rust with clap best practices 2026"
+        );
         let long = Skill::new("a", "x".repeat(200), "b").unwrap();
-        assert_eq!(topics_query(&long), format!("a {} best practices 2026", "x".repeat(80)));
+        assert_eq!(
+            topics_query(&long),
+            format!("a {} best practices 2026", "x".repeat(80))
+        );
     }
 
     #[test]
     fn prompt_has_rules_body_and_numbered_hits() {
         let (system, user) = build_topics_prompt(&skill(), &hits());
-        for needle in ["at most 5", "not already cover", "JSON array", "\"title\"", "\"why\"", "\"evidence_url\"", "exactly one URL"] {
+        for needle in [
+            "at most 5",
+            "not already cover",
+            "JSON array",
+            "\"title\"",
+            "\"why\"",
+            "\"evidence_url\"",
+            "exactly one URL",
+        ] {
             assert!(system.contains(needle), "system lacks {needle}:\n{system}");
         }
-        for needle in ["Use clap 4 for args.", "Print errors with anyhow.", "[1] Page 1", "url: https://hit.test/1", "content of page 1", "[3] Page 3", "https://hit.test/3"] {
+        for needle in [
+            "Use clap 4 for args.",
+            "Print errors with anyhow.",
+            "[1] Page 1",
+            "url: https://hit.test/1",
+            "content of page 1",
+            "[3] Page 3",
+            "https://hit.test/3",
+        ] {
             assert!(user.contains(needle), "user lacks {needle}:\n{user}");
         }
     }
@@ -181,11 +258,25 @@ mod tests {
                    {"title":" Shell completions ","why":"users expect them","evidence_url":"https://hit.test/1"}]"#.into())
         })
         .unwrap();
-        assert_eq!(out, vec![
-            topic("Error handling with thiserror", "libraries prefer typed errors", "https://hit.test/2"),
-            topic("Shell completions", "users expect them", "https://hit.test/1"),
-        ]);
-        assert_eq!(*s.queries.borrow(), vec![(topics_query(&skill()), MAX_HITS)]);
+        assert_eq!(
+            out,
+            vec![
+                topic(
+                    "Error handling with thiserror",
+                    "libraries prefer typed errors",
+                    "https://hit.test/2"
+                ),
+                topic(
+                    "Shell completions",
+                    "users expect them",
+                    "https://hit.test/1"
+                ),
+            ]
+        );
+        assert_eq!(
+            *s.queries.borrow(),
+            vec![(topics_query(&skill()), MAX_HITS)]
+        );
         assert!(seen.borrow().contains("https://hit.test/3"));
     }
 
@@ -199,10 +290,20 @@ mod tests {
             {"title":"No why","why":"  ","evidence_url":"https://hit.test/1"},
             {"title":"Real","why":"w","evidence_url":"https://hit.test/3"}
         ]"#;
-        let out = suggest_topics(&skill(), &FakeSearch::ok(hits()), move |_, _| Ok(reply.into())).unwrap();
+        let out = suggest_topics(&skill(), &FakeSearch::ok(hits()), move |_, _| {
+            Ok(reply.into())
+        })
+        .unwrap();
         assert_eq!(out, vec![topic("Real", "w", "https://hit.test/3")]);
-        let only_invented = r#"[{"title":"Invented","why":"w","evidence_url":"https://made.up/page"}]"#;
-        assert_eq!(suggest_topics(&skill(), &FakeSearch::ok(hits()), move |_, _| Ok(only_invented.into())).unwrap(), vec![]);
+        let only_invented =
+            r#"[{"title":"Invented","why":"w","evidence_url":"https://made.up/page"}]"#;
+        assert_eq!(
+            suggest_topics(&skill(), &FakeSearch::ok(hits()), move |_, _| Ok(
+                only_invented.into()
+            ))
+            .unwrap(),
+            vec![]
+        );
     }
 
     #[test]
@@ -214,11 +315,14 @@ mod tests {
             {"title":"B","why":"same page","evidence_url":"https://hit.test/1"}
         ]"#;
         let out = parse_topics(reply, &hits()).unwrap();
-        assert_eq!(out, vec![
-            topic("A", "first", "https://hit.test/1"),
-            topic("A", "other page", "https://hit.test/2"),
-            topic("B", "same page", "https://hit.test/1"),
-        ]);
+        assert_eq!(
+            out,
+            vec![
+                topic("A", "first", "https://hit.test/1"),
+                topic("A", "other page", "https://hit.test/2"),
+                topic("B", "same page", "https://hit.test/1"),
+            ]
+        );
     }
 
     #[test]
@@ -234,29 +338,46 @@ mod tests {
     #[test]
     fn fenced_json_is_accepted() {
         let reply = "```json\n[{\"title\":\"A\",\"why\":\"w\",\"evidence_url\":\"https://hit.test/1\"}]\n```";
-        assert_eq!(parse_topics(reply, &hits()).unwrap(), vec![topic("A", "w", "https://hit.test/1")]);
+        assert_eq!(
+            parse_topics(reply, &hits()).unwrap(),
+            vec![topic("A", "w", "https://hit.test/1")]
+        );
         assert_eq!(parse_topics("[]", &hits()).unwrap(), vec![]);
     }
 
     #[test]
     fn non_json_or_non_array_is_an_error() {
         for bad in ["not json", "", r#"{"title":"A"}"#, "\"text\""] {
-            let e = suggest_topics(&skill(), &FakeSearch::ok(hits()), move |_, _| Ok(bad.into())).unwrap_err();
+            let e = suggest_topics(
+                &skill(),
+                &FakeSearch::ok(hits()),
+                move |_, _| Ok(bad.into()),
+            )
+            .unwrap_err();
             assert!(e.contains("JSON"), "{bad}: {e}");
         }
     }
 
     #[test]
     fn asker_error_is_an_error() {
-        let e = suggest_topics(&skill(), &FakeSearch::ok(hits()), |_, _| Err("model down".into())).unwrap_err();
+        let e = suggest_topics(&skill(), &FakeSearch::ok(hits()), |_, _| {
+            Err("model down".into())
+        })
+        .unwrap_err();
         assert!(e.contains("model down"), "{e}");
     }
 
     #[test]
     fn search_error_and_empty_hits_are_errors_without_asking_the_model() {
         let called = Cell::new(false);
-        let never = |_: &str, _: &str| -> Result<String, String> { called.set(true); Ok("[]".into()) };
-        let failing = FakeSearch { out: Err(401), queries: RefCell::new(vec![]) };
+        let never = |_: &str, _: &str| -> Result<String, String> {
+            called.set(true);
+            Ok("[]".into())
+        };
+        let failing = FakeSearch {
+            out: Err(401),
+            queries: RefCell::new(vec![]),
+        };
         let e = suggest_topics(&skill(), &failing, never).unwrap_err();
         assert!(e.contains("web search failed") && e.contains("401"), "{e}");
         let e = suggest_topics(&skill(), &FakeSearch::ok(vec![]), never).unwrap_err();

@@ -2,6 +2,17 @@
 
 Terminal tool (Rust + ratatui) that generates [Pi](https://github.com/) skills with an LLM.
 
+## Install
+
+```bash
+git clone https://github.com/whoisaliaga/generador-skills
+cd generador-skills
+cargo install --path crates/skillgen-tui --locked   # installs `skillgen` into ~/.cargo/bin
+```
+
+Or grab a prebuilt `skillgen-<tag>-<target>.tar.gz` from the
+[releases page](https://github.com/whoisaliaga/generador-skills/releases) and put the binary on your `PATH`.
+
 ## Run
 
 ```bash
@@ -224,6 +235,76 @@ Token counts are an **estimate**: `ceil(characters / 4)` of the whole file, not 
 
 Headings count at any level and case-insensitively; headings inside code fences are ignored.
 The frontmatter is read line by line (no YAML library), so unusual YAML may be misread.
+
+## JSON output (`--json`)
+
+`skillgen create|update|suggest|lint|check` accept `--json` anywhere after (or right before) the
+subcommand, e.g. `skillgen update --json path --yes` or `skillgen lint path --json`. Without
+`--json` every command behaves exactly as described above.
+
+Rules (stable schema `skillgen/1`):
+
+- **stdout carries exactly one JSON object** per invocation and nothing else (pretty-printed, no
+  ANSI colours). Everything a human would read (lint lines, claim rows, diff, `Saved`/`Updated`,
+  the /reload hint, notes, warnings, errors, the dry-run SKILL.md text) goes to **stderr**.
+- Every object has `"schema": "skillgen/1"` and `"command"` (`create`, `update`, `suggest`,
+  `lint` or `check`).
+- **Exit codes are the same as without `--json`.** A runtime failure still prints its object
+  (`ok: false`, `error` set where the schema has it).
+- Usage errors (unknown subcommand, bad or repeated flag, `--json` twice, `--json` with no
+  subcommand) print the usage text on stderr, exit `2` and print **no** JSON.
+- `check --json` never contains a secret value or any part of one: only its length.
+
+```text
+create:  {"ok":bool, "path":string|null, "written":bool, "dry_run":bool,
+          "lint":{"errors":N, "warnings":N, "tokens":N,
+                  "findings":[{"severity":"error|warning", "code":str, "message":str}]} | null,
+          "error":string|null}
+update:  {"ok":bool, "path":string, "written":bool,
+          "items":[{"subject":str, "registry":str, "stated":str,
+                    "verdict":"current|outdated|unverified", "latest":str|null,
+                    "source_url":str|null, "reason":str|null, "changed":bool,
+                    "old":str|null, "new":str|null}],
+          "diff":"<unified diff text>", "error":string|null}
+suggest: {"ok":bool, "path":string, "suggestions":[{"title":str, "why":str, "evidence_url":str}],
+          "error":string|null}
+lint:    {"ok":bool, "path":string, "errors":N, "warnings":N, "tokens":N,
+          "findings":[{"severity":"error|warning", "code":str, "message":str}]}
+check:   {"ok":bool,
+          "secrets":[{"name":str, "status":"set|unset", "origin":"shell|dotenv|none", "length":N,
+                      "format_ok":bool, "problems":[str]}],
+          "settings":{"dotenv_loaded":bool, "toml_status":str,
+                      "out_dir":{"value":str, "source":str}, "model":{"value":str, "source":str},
+                      "base_url":{"value":str, "source":str}},
+          "live":[{"service":str, "ok":bool, "detail":str}] | null, "problems":N}
+```
+
+Field notes:
+
+- `ok` is `true` exactly when the exit code is `0`. `path` is the resolved `SKILL.md` file.
+- `create`: `path` is `null` only when validation failed before a target was known; `lint` is
+  `null` when no skill was generated (refused before or during the LLM call); `written` is `false`
+  on every refusal (already exists, lint errors) and in a `--dry-run` (`dry_run: true`).
+- `update`: `written` is `false` without `--yes`. `changed` is `true` for an accepted proposed
+  change (`old` -> `new`). `reason` is the unverified reason, or why an outdated claim got no
+  change. `diff` is one unified diff hunk of the whole file (`---`/`+++`/`@@` headers, lines
+  prefixed by space, `-` or `+`); `""` when there is nothing to update.
+- `lint`: an unreadable file gives `ok: false` with zero counts and `findings: []` (exit 2; the
+  reason is on stderr).
+- `check`: `problems` per secret are the same messages as the text report (including
+  `required but not set`); `format_ok` is `false` on a format problem or a Tavily prefix mismatch.
+  `toml_status` is `not_found`, `parsed` or `invalid: <reason>`. `live` is `null` without
+  `--live`; `detail` is the same text as the report line. `problems` is the total count that
+  decides the exit code.
+
+Example: an agent checks a skill and reads the proposed changes.
+
+```bash
+skillgen update ~/.agents/skills/my-skill --json 2>/dev/null \
+  | jq -r '.items[] | select(.verdict == "outdated") | "\(.subject): \(.stated) -> \(.latest) (\(.source_url))"'
+# apply them once reviewed:
+skillgen update ~/.agents/skills/my-skill --yes --json | jq '.written'
+```
 
 ## Where skills are saved (and "export")
 

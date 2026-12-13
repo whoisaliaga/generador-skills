@@ -821,6 +821,7 @@ dependencies = [
  "dotenvy",
  "ratatui",
  "serde",
+ "serde_json",
  "skillgen-core",
  "skillgen-export",
  "skillgen-llm",

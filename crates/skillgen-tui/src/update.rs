@@ -4,10 +4,13 @@ use skillgen_core::Skill;
 use skillgen_export::{list_skills, load_skill, save_text};
 use skillgen_research::{Tavily, WebSearch};
 use skillgen_update::patch::DiffLine;
-use skillgen_update::{preview, suggest_from_analysis, suggest_topics, TopicSuggestion, UpdateItem, Verdict};
+use skillgen_update::{
+    preview, suggest_from_analysis, suggest_topics, TopicSuggestion, UpdateItem, Verdict,
+};
 use std::path::{Path, PathBuf};
 
-pub const NOTHING_TO_UPDATE: &str = "Nothing to update: all checked claims are current or unverified";
+pub const NOTHING_TO_UPDATE: &str =
+    "Nothing to update: all checked claims are current or unverified";
 pub const ANALYZING: &str = "Analyzing…";
 pub const TOPICS_NEED_KEY: &str = "Topics: needs TAVILY_API_KEY";
 
@@ -21,8 +24,14 @@ pub enum Topics {
 }
 
 /// `NeedsKey` without a search; otherwise `suggest_topics` mapped to `Found`/`Failed`.
-pub fn topics_for(skill: &Skill, search: Option<&dyn WebSearch>, ask: impl Fn(&str, &str) -> Result<String, String>) -> Topics {
-    let Some(search) = search else { return Topics::NeedsKey };
+pub fn topics_for(
+    skill: &Skill,
+    search: Option<&dyn WebSearch>,
+    ask: impl Fn(&str, &str) -> Result<String, String>,
+) -> Topics {
+    let Some(search) = search else {
+        return Topics::NeedsKey;
+    };
     match suggest_topics(skill, search, ask) {
         Ok(v) => Topics::Found(v),
         Err(e) => Topics::Failed(e),
@@ -91,11 +100,22 @@ pub struct Session {
 
 #[derive(Debug, Clone)]
 pub enum Screen {
-    Pick { entries: Vec<Entry>, selected: usize },
+    Pick {
+        entries: Vec<Entry>,
+        selected: usize,
+    },
     Review(Session),
-    Diff { session: Session, new_text: String, diff: Vec<DiffLine>, scroll: u16 },
+    Diff {
+        session: Session,
+        new_text: String,
+        diff: Vec<DiffLine>,
+        scroll: u16,
+    },
     /// Read-only list of `session.topics`; only scroll and Esc.
-    Topics { session: Session, scroll: u16 },
+    Topics {
+        session: Session,
+        scroll: u16,
+    },
 }
 
 /// What the caller must do after a key.
@@ -119,7 +139,11 @@ pub struct UpdateFlow {
 /// when set and not blank, replaces the default endpoint (for local testing). `None` otherwise,
 /// which keeps update mode registry-only.
 pub fn web_search_from_env(lookup: impl Fn(&str) -> Option<String>) -> Option<Tavily> {
-    let non_blank = |k: &str| lookup(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let non_blank = |k: &str| {
+        lookup(k)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
     let tavily = Tavily::new(non_blank("TAVILY_API_KEY")?);
     Some(match non_blank("TAVILY_BASE_URL") {
         Some(url) => tavily.with_base_url(url),
@@ -136,12 +160,18 @@ pub fn entry_row(e: &Entry) -> String {
 
 /// `[x]`/`[ ]`, subject, stated -> latest, verdict kind, and the source or the reason.
 pub fn item_row(item: &UpdateItem) -> String {
-    let flag = if item.accepted && item.change.is_some() { "[x]" } else { "[ ]" };
+    let flag = if item.accepted && item.change.is_some() {
+        "[x]"
+    } else {
+        "[ ]"
+    };
     let c = &item.claim;
     // The source URL always sits on its own second line, so long claim text can never push it off screen.
     let source = |url: &str| format!("\n      source: {url}");
     let (rest, tail) = match &item.verdict {
-        Verdict::Outdated { latest, source_url, .. } => {
+        Verdict::Outdated {
+            latest, source_url, ..
+        } => {
             let mut tail = source(source_url);
             if item.change.is_none() {
                 let why = item.error.as_deref().unwrap_or("no change proposed");
@@ -149,8 +179,14 @@ pub fn item_row(item: &UpdateItem) -> String {
             }
             (format!("{} -> {latest} · outdated", c.stated_version), tail)
         }
-        Verdict::Current { source_url } => (format!("{} · current", c.stated_version), source(source_url)),
-        Verdict::Unverified { reason } => (format!("{} · unverified: {reason}", c.stated_version), String::new()),
+        Verdict::Current { source_url } => (
+            format!("{} · current", c.stated_version),
+            source(source_url),
+        ),
+        Verdict::Unverified { reason } => (
+            format!("{} · unverified: {reason}", c.stated_version),
+            String::new(),
+        ),
     };
     format!("{flag} {} ({}): {rest}{tail}", c.subject, c.registry)
 }
@@ -170,7 +206,9 @@ fn list_entries(dir: &Path) -> Result<Vec<Entry>, String> {
 }
 
 fn has_outdated(items: &[UpdateItem]) -> bool {
-    items.iter().any(|i| matches!(i.verdict, Verdict::Outdated { .. }))
+    items
+        .iter()
+        .any(|i| matches!(i.verdict, Verdict::Outdated { .. }))
 }
 
 fn why_not_toggle(item: &UpdateItem) -> String {
@@ -187,7 +225,10 @@ impl UpdateFlow {
     pub fn open(out_dir: &Path) -> Self {
         let mut f = Self {
             out_dir: out_dir.to_path_buf(),
-            screen: Screen::Pick { entries: Vec::new(), selected: 0 },
+            screen: Screen::Pick {
+                entries: Vec::new(),
+                selected: 0,
+            },
             status: String::new(),
         };
         f.reload();
@@ -206,7 +247,10 @@ impl UpdateFlow {
         if entries.is_empty() && self.status.is_empty() {
             self.status = format!("No skills found in {}", self.out_dir.display());
         }
-        self.screen = Screen::Pick { entries, selected: 0 };
+        self.screen = Screen::Pick {
+            entries,
+            selected: 0,
+        };
     }
 
     pub fn key(&mut self, key: Key) -> Effect {
@@ -234,9 +278,13 @@ impl UpdateFlow {
                 Key::Down => s.selected = (s.selected + 1).min(s.items.len().saturating_sub(1)),
                 Key::Char('t') => match &s.topics {
                     Topics::Found(v) if !v.is_empty() => {
-                        let Screen::Review(session) =
-                            std::mem::replace(&mut self.screen, Screen::Pick { entries: Vec::new(), selected: 0 })
-                        else {
+                        let Screen::Review(session) = std::mem::replace(
+                            &mut self.screen,
+                            Screen::Pick {
+                                entries: Vec::new(),
+                                selected: 0,
+                            },
+                        ) else {
                             unreachable!()
                         };
                         self.status.clear();
@@ -263,19 +311,32 @@ impl UpdateFlow {
                             Ok((new_text, diff)) => {
                                 let Screen::Review(session) = std::mem::replace(
                                     &mut self.screen,
-                                    Screen::Pick { entries: Vec::new(), selected: 0 },
+                                    Screen::Pick {
+                                        entries: Vec::new(),
+                                        selected: 0,
+                                    },
                                 ) else {
                                     unreachable!()
                                 };
                                 self.status.clear();
-                                self.screen = Screen::Diff { session, new_text, diff, scroll: 0 };
+                                self.screen = Screen::Diff {
+                                    session,
+                                    new_text,
+                                    diff,
+                                    scroll: 0,
+                                };
                             }
                         }
                     }
                 }
                 _ => {}
             },
-            Screen::Diff { session, new_text, scroll, .. } => match key {
+            Screen::Diff {
+                session,
+                new_text,
+                scroll,
+                ..
+            } => match key {
                 Key::Esc => {
                     let session = session.clone();
                     self.status.clear();
@@ -284,14 +345,19 @@ impl UpdateFlow {
                 Key::Up => *scroll = scroll.saturating_sub(1),
                 Key::Down => *scroll = scroll.saturating_add(1),
                 Key::Char('y') => {
-                    if !session.items.iter().any(|i| i.accepted && i.change.is_some()) {
+                    if !session
+                        .items
+                        .iter()
+                        .any(|i| i.accepted && i.change.is_some())
+                    {
                         self.status = "No accepted changes; nothing written".into();
                     } else {
                         let path = session.path.clone();
                         match save_text(&path, new_text) {
                             Err(e) => self.status = format!("Cannot write {}: {e}", path.display()),
                             Ok(()) => {
-                                self.status = format!("Updated {}. {}", path.display(), crate::RELOAD_HINT);
+                                self.status =
+                                    format!("Updated {}. {}", path.display(), crate::RELOAD_HINT);
                                 self.reload();
                             }
                         }
@@ -321,12 +387,24 @@ impl UpdateFlow {
         run: impl FnOnce(&Skill) -> Result<Vec<UpdateItem>, String>,
         topics: impl FnOnce(&Skill) -> Topics,
     ) {
-        let Screen::Pick { entries, selected } = &self.screen else { return };
-        let Some(Entry { path, loaded: Ok((skill, raw)) }) = entries.get(*selected) else { return };
+        let Screen::Pick { entries, selected } = &self.screen else {
+            return;
+        };
+        let Some(Entry {
+            path,
+            loaded: Ok((skill, raw)),
+        }) = entries.get(*selected)
+        else {
+            return;
+        };
         match run(skill) {
             Err(e) => self.status = format!("Analysis failed: {e}"),
             Ok(items) => {
-                self.status = if has_outdated(&items) { String::new() } else { NOTHING_TO_UPDATE.into() };
+                self.status = if has_outdated(&items) {
+                    String::new()
+                } else {
+                    NOTHING_TO_UPDATE.into()
+                };
                 let topics = topics(skill);
                 self.screen = Screen::Review(Session {
                     path: path.clone(),
@@ -360,20 +438,42 @@ mod tests {
     }
 
     fn claim(subject: &str, text: &str) -> Claim {
-        Claim { text: text.into(), registry: "crates.io".into(), subject: subject.into(), stated_version: "3".into() }
+        Claim {
+            text: text.into(),
+            registry: "crates.io".into(),
+            subject: subject.into(),
+            stated_version: "3".into(),
+        }
     }
     fn outdated(subject: &str, text: &str, new: &str) -> UpdateItem {
         let c = claim(subject, text);
         UpdateItem {
             claim: c.clone(),
-            verdict: Verdict::Outdated { latest: "4.6.10".into(), source_url: format!("https://crates.io/crates/{subject}"), note: None },
-            change: Some(Change { claim: c, old: text.into(), new: new.into(), source_url: format!("https://crates.io/crates/{subject}") }),
+            verdict: Verdict::Outdated {
+                latest: "4.6.10".into(),
+                source_url: format!("https://crates.io/crates/{subject}"),
+                note: None,
+            },
+            change: Some(Change {
+                claim: c,
+                old: text.into(),
+                new: new.into(),
+                source_url: format!("https://crates.io/crates/{subject}"),
+            }),
             error: None,
             accepted: true,
         }
     }
     fn unverified(subject: &str) -> UpdateItem {
-        UpdateItem { claim: claim(subject, "x"), verdict: Verdict::Unverified { reason: "no source configured for 'x'".into() }, change: None, error: None, accepted: false }
+        UpdateItem {
+            claim: claim(subject, "x"),
+            verdict: Verdict::Unverified {
+                reason: "no source configured for 'x'".into(),
+            },
+            change: None,
+            error: None,
+            accepted: false,
+        }
     }
     fn items() -> Vec<UpdateItem> {
         vec![
@@ -389,7 +489,16 @@ mod tests {
         let mut f = UpdateFlow::open(dir);
         assert_eq!(f.key(Key::Enter), Effect::Analyze);
         assert_eq!(f.status, ANALYZING);
-        f.analyze(|s| { assert_eq!(s.name, "demo"); Ok(items) }, |s| { assert_eq!(s.name, "demo"); topics });
+        f.analyze(
+            |s| {
+                assert_eq!(s.name, "demo");
+                Ok(items)
+            },
+            |s| {
+                assert_eq!(s.name, "demo");
+                topics
+            },
+        );
         assert!(matches!(f.screen, Screen::Review(_)), "{:?}", f.status);
         f
     }
@@ -415,16 +524,26 @@ mod tests {
     fn pick_lists_skills_shows_parse_errors_and_moves_selection() {
         let (d, p) = setup();
         let mut f = UpdateFlow::open(d.path());
-        let Screen::Pick { entries, selected } = &f.screen else { panic!() };
+        let Screen::Pick { entries, selected } = &f.screen else {
+            panic!()
+        };
         assert_eq!((entries.len(), *selected), (2, 0));
         assert_eq!(entries[0].path, p);
         assert!(entry_row(&entries[0]).contains("demo") && entry_row(&entries[0]).contains("Demo"));
         assert!(entries[1].loaded.is_err());
-        assert!(entry_row(&entries[1]).contains("malformed"), "{}", entry_row(&entries[1]));
+        assert!(
+            entry_row(&entries[1]).contains("malformed"),
+            "{}",
+            entry_row(&entries[1])
+        );
         f.key(Key::Down);
         f.key(Key::Down); // clamps at the end
         assert!(matches!(f.screen, Screen::Pick { selected: 1, .. }));
-        assert_eq!(f.key(Key::Enter), Effect::None, "a broken skill cannot be analyzed");
+        assert_eq!(
+            f.key(Key::Enter),
+            Effect::None,
+            "a broken skill cannot be analyzed"
+        );
         assert!(f.status.contains("malformed"), "{}", f.status);
         f.key(Key::Up);
         f.key(Key::Up);
@@ -446,7 +565,13 @@ mod tests {
         let mut f = UpdateFlow::open(d.path());
         f.key(Key::Enter);
         let topics_ran = std::cell::Cell::new(false);
-        f.analyze(|_| Err("LLM_API_KEY is not set".into()), |_| { topics_ran.set(true); Topics::NeedsKey });
+        f.analyze(
+            |_| Err("LLM_API_KEY is not set".into()),
+            |_| {
+                topics_ran.set(true);
+                Topics::NeedsKey
+            },
+        );
         assert!(matches!(f.screen, Screen::Pick { .. }));
         assert!(f.status.contains("LLM_API_KEY is not set"));
         assert!(!topics_ran.get(), "no topic search after a failed analysis");
@@ -456,8 +581,16 @@ mod tests {
 
     fn found() -> Topics {
         Topics::Found(vec![
-            TopicSuggestion { title: "Shell completions".into(), why: "users expect them".into(), evidence_url: "https://hit.test/1".into() },
-            TopicSuggestion { title: "Typed errors".into(), why: "libraries prefer thiserror".into(), evidence_url: "https://hit.test/2".into() },
+            TopicSuggestion {
+                title: "Shell completions".into(),
+                why: "users expect them".into(),
+                evidence_url: "https://hit.test/1".into(),
+            },
+            TopicSuggestion {
+                title: "Typed errors".into(),
+                why: "libraries prefer thiserror".into(),
+                evidence_url: "https://hit.test/2".into(),
+            },
         ])
     }
 
@@ -466,29 +599,52 @@ mod tests {
         assert_eq!(topics_line(&Topics::NeedsKey), TOPICS_NEED_KEY);
         assert_eq!(TOPICS_NEED_KEY, "Topics: needs TAVILY_API_KEY");
         assert_eq!(topics_line(&Topics::Found(vec![])), "Suggestions: none");
-        assert_eq!(topics_line(&found()), "Suggestions: 2 topics (press t to list them)");
-        assert_eq!(topics_line(&Topics::Failed("web search failed: HTTP 401".into())), "Topics: failed: web search failed: HTTP 401");
+        assert_eq!(
+            topics_line(&found()),
+            "Suggestions: 2 topics (press t to list them)"
+        );
+        assert_eq!(
+            topics_line(&Topics::Failed("web search failed: HTTP 401".into())),
+            "Topics: failed: web search failed: HTTP 401"
+        );
     }
 
     #[test]
     fn topic_block_has_title_why_and_source() {
-        let Topics::Found(v) = found() else { unreachable!() };
-        assert_eq!(topic_block(&v[0]), "- Shell completions\n  users expect them\n  source: https://hit.test/1");
+        let Topics::Found(v) = found() else {
+            unreachable!()
+        };
+        assert_eq!(
+            topic_block(&v[0]),
+            "- Shell completions\n  users expect them\n  source: https://hit.test/1"
+        );
     }
 
     #[test]
     fn topics_for_without_a_key_never_searches_or_asks() {
         let skill = Skill::new("demo", "Demo", "b").unwrap();
         let called = std::cell::Cell::new(false);
-        let t = topics_for(&skill, None, |_, _| { called.set(true); Ok("[]".into()) });
+        let t = topics_for(&skill, None, |_, _| {
+            called.set(true);
+            Ok("[]".into())
+        });
         assert_eq!(t, Topics::NeedsKey);
         assert!(!called.get());
     }
 
     struct OneHit;
     impl WebSearch for OneHit {
-        fn search(&self, _q: &str, _n: usize) -> Result<Vec<skillgen_research::Hit>, skillgen_research::ResearchError> {
-            Ok(vec![skillgen_research::Hit { title: "T".into(), url: "https://hit.test/1".into(), content: "c".into(), score: None }])
+        fn search(
+            &self,
+            _q: &str,
+            _n: usize,
+        ) -> Result<Vec<skillgen_research::Hit>, skillgen_research::ResearchError> {
+            Ok(vec![skillgen_research::Hit {
+                title: "T".into(),
+                url: "https://hit.test/1".into(),
+                content: "c".into(),
+                score: None,
+            }])
         }
     }
 
@@ -498,9 +654,19 @@ mod tests {
         let t = topics_for(&skill, Some(&OneHit), |_, _| {
             Ok(r#"[{"title":"A","why":"w","evidence_url":"https://hit.test/1"},{"title":"B","why":"w","evidence_url":"https://made.up"}]"#.into())
         });
-        assert_eq!(t, Topics::Found(vec![TopicSuggestion { title: "A".into(), why: "w".into(), evidence_url: "https://hit.test/1".into() }]));
+        assert_eq!(
+            t,
+            Topics::Found(vec![TopicSuggestion {
+                title: "A".into(),
+                why: "w".into(),
+                evidence_url: "https://hit.test/1".into()
+            }])
+        );
         let t = topics_for(&skill, Some(&OneHit), |_, _| Err("model down".into()));
-        assert!(matches!(&t, Topics::Failed(e) if e.contains("model down")), "{t:?}");
+        assert!(
+            matches!(&t, Topics::Failed(e) if e.contains("model down")),
+            "{t:?}"
+        );
     }
 
     #[test]
@@ -510,20 +676,32 @@ mod tests {
         assert_eq!(session(&f).topics, found());
         f.key(Key::Down);
         assert_eq!(f.key(Key::Char('t')), Effect::None);
-        assert!(matches!(f.screen, Screen::Topics { scroll: 0, .. }), "{}", f.status);
+        assert!(
+            matches!(f.screen, Screen::Topics { scroll: 0, .. }),
+            "{}",
+            f.status
+        );
         f.key(Key::Down);
         f.key(Key::Down);
         assert!(matches!(f.screen, Screen::Topics { scroll: 2, .. }));
         f.key(Key::Up);
         assert!(matches!(f.screen, Screen::Topics { scroll: 1, .. }));
         // Nothing is selectable or writable here: accept, diff and confirm keys do nothing.
-        for k in [Key::Char(' '), Key::Char('d'), Key::Enter, Key::Char('y'), Key::Char('t')] {
+        for k in [
+            Key::Char(' '),
+            Key::Char('d'),
+            Key::Enter,
+            Key::Char('y'),
+            Key::Char('t'),
+        ] {
             assert_eq!(f.key(k), Effect::None);
             assert!(matches!(f.screen, Screen::Topics { .. }), "{k:?}");
         }
         assert_eq!(std::fs::read_to_string(&p).unwrap(), RAW);
         assert_eq!(f.key(Key::Esc), Effect::None);
-        let Screen::Review(s) = &f.screen else { panic!("Esc goes back to the review") };
+        let Screen::Review(s) = &f.screen else {
+            panic!("Esc goes back to the review")
+        };
         assert_eq!(s.selected, 1, "review state is kept");
         assert_eq!(s.items, items());
         assert_eq!(std::fs::read_to_string(&p).unwrap(), RAW);
@@ -535,7 +713,10 @@ mod tests {
         for (topics, msg) in [
             (Topics::NeedsKey, TOPICS_NEED_KEY.to_string()),
             (Topics::Found(vec![]), "Suggestions: none".to_string()),
-            (Topics::Failed("model down".into()), "Topics: failed: model down".to_string()),
+            (
+                Topics::Failed("model down".into()),
+                "Topics: failed: model down".to_string(),
+            ),
         ] {
             let mut f = reviewing_with(d.path(), items(), topics);
             f.key(Key::Char('t'));
@@ -549,19 +730,30 @@ mod tests {
     fn rows_show_flag_subject_versions_verdict_and_source_or_reason() {
         let mut it = items();
         let row = item_row(&it[0]);
-        for needle in ["[x]", "clap", "3 -> 4.6.10", "outdated", "https://crates.io/crates/clap"] {
+        for needle in [
+            "[x]",
+            "clap",
+            "3 -> 4.6.10",
+            "outdated",
+            "https://crates.io/crates/clap",
+        ] {
             assert!(row.contains(needle), "{row} lacks {needle}");
         }
         it[0].accepted = false;
         assert!(item_row(&it[0]).starts_with("[ ]"));
         let row = item_row(&it[1]);
-        assert!(row.contains("unverified") && row.contains("no source configured"), "{row}");
+        assert!(
+            row.contains("unverified") && row.contains("no source configured"),
+            "{row}"
+        );
         it[0].change = None;
         it[0].error = Some("model down".into());
         assert!(item_row(&it[0]).contains("model down"));
     }
 
-    trait IntoItem { fn into_item(self) -> UpdateItem; }
+    trait IntoItem {
+        fn into_item(self) -> UpdateItem;
+    }
     impl IntoItem for Verdict {
         fn into_item(self) -> UpdateItem {
             let mut it = items()[0].clone();
@@ -577,14 +769,33 @@ mod tests {
         it.claim.subject = "Pi user skills directory".into();
         it.claim.registry = "web".into();
         it.claim.stated_version = "user skills only from ~/.pi/agent/skills ".repeat(4);
-        it.verdict = Verdict::Outdated { latest: "Pi loads user skills from two directories ".repeat(4), source_url: url.into(), note: None };
+        it.verdict = Verdict::Outdated {
+            latest: "Pi loads user skills from two directories ".repeat(4),
+            source_url: url.into(),
+            note: None,
+        };
         let row = item_row(&it);
         let mut lines = row.lines();
         let first = lines.next().unwrap();
-        assert!(first.starts_with("[x]") && first.contains("outdated") && !first.contains(url), "{row}");
-        assert_eq!(lines.next().unwrap().trim(), format!("source: {url}"), "{row}");
-        let cur = item_row(&Verdict::Current { source_url: url.into() }.into_item());
-        assert!(cur.lines().nth(1).unwrap().trim() == format!("source: {url}"), "{cur}");
+        assert!(
+            first.starts_with("[x]") && first.contains("outdated") && !first.contains(url),
+            "{row}"
+        );
+        assert_eq!(
+            lines.next().unwrap().trim(),
+            format!("source: {url}"),
+            "{row}"
+        );
+        let cur = item_row(
+            &Verdict::Current {
+                source_url: url.into(),
+            }
+            .into_item(),
+        );
+        assert!(
+            cur.lines().nth(1).unwrap().trim() == format!("source: {url}"),
+            "{cur}"
+        );
     }
 
     #[test]
@@ -602,29 +813,58 @@ mod tests {
             "TAVILY_BASE_URL" => Some("http://127.0.0.1:9".to_string()),
             _ => None,
         };
-        assert_eq!(web_search_from_env(both).unwrap().base_url, "http://127.0.0.1:9");
+        assert_eq!(
+            web_search_from_env(both).unwrap().base_url,
+            "http://127.0.0.1:9"
+        );
         let blank_url = |k: &str| match k {
             "TAVILY_API_KEY" => Some("tvly-x".to_string()),
             "TAVILY_BASE_URL" => Some(" ".to_string()),
             _ => None,
         };
-        assert_eq!(web_search_from_env(blank_url).unwrap().base_url, skillgen_research::web::DEFAULT_TAVILY_URL);
+        assert_eq!(
+            web_search_from_env(blank_url).unwrap().base_url,
+            skillgen_research::web::DEFAULT_TAVILY_URL
+        );
         let url_only = |k: &str| (k == "TAVILY_BASE_URL").then(|| "http://127.0.0.1:9".to_string());
-        assert!(web_search_from_env(url_only).is_none(), "a base URL alone does not enable web search");
+        assert!(
+            web_search_from_env(url_only).is_none(),
+            "a base URL alone does not enable web search"
+        );
     }
 
     #[test]
     fn web_verified_outdated_row_shows_the_evidence_url() {
-        let c = Claim { text: "Format with black.".into(), registry: "web".into(), subject: "python formatter".into(), stated_version: "black".into() };
+        let c = Claim {
+            text: "Format with black.".into(),
+            registry: "web".into(),
+            subject: "python formatter".into(),
+            stated_version: "black".into(),
+        };
         let item = UpdateItem {
             claim: c.clone(),
-            verdict: Verdict::Outdated { latest: "ruff".into(), source_url: "https://hit/1".into(), note: Some("ruff replaced black".into()) },
-            change: Some(Change { claim: c, old: "Format with black.".into(), new: "Format with ruff.".into(), source_url: "https://hit/1".into() }),
+            verdict: Verdict::Outdated {
+                latest: "ruff".into(),
+                source_url: "https://hit/1".into(),
+                note: Some("ruff replaced black".into()),
+            },
+            change: Some(Change {
+                claim: c,
+                old: "Format with black.".into(),
+                new: "Format with ruff.".into(),
+                source_url: "https://hit/1".into(),
+            }),
             error: None,
             accepted: true,
         };
         let row = item_row(&item);
-        for needle in ["[x]", "python formatter (web)", "black -> ruff", "outdated", "https://hit/1"] {
+        for needle in [
+            "[x]",
+            "python formatter (web)",
+            "black -> ruff",
+            "outdated",
+            "https://hit/1",
+        ] {
             assert!(row.contains(needle), "{row} lacks {needle}");
         }
     }
@@ -640,7 +880,10 @@ mod tests {
         assert!(session(&f).items[0].accepted);
         f.key(Key::Down);
         f.key(Key::Char(' '));
-        assert!(!session(&f).items[1].accepted, "no change, cannot be accepted");
+        assert!(
+            !session(&f).items[1].accepted,
+            "no change, cannot be accepted"
+        );
         assert!(f.status.contains("no source configured"), "{}", f.status);
         f.key(Key::Down);
         f.key(Key::Down);
@@ -655,15 +898,32 @@ mod tests {
         f.key(Key::Down);
         f.key(Key::Char(' ')); // reject react
         f.key(Key::Char('d'));
-        let Screen::Diff { new_text, diff, .. } = &f.screen else { panic!("{}", f.status) };
-        assert!(new_text.contains("license: MIT") && new_text.contains("clap 4") && new_text.contains("react 17"));
+        let Screen::Diff { new_text, diff, .. } = &f.screen else {
+            panic!("{}", f.status)
+        };
+        assert!(
+            new_text.contains("license: MIT")
+                && new_text.contains("clap 4")
+                && new_text.contains("react 17")
+        );
         assert!(diff.contains(&DiffLine::Removed("Use clap 3 for args.".into())));
         assert!(diff.contains(&DiffLine::Added("Use clap 4 for args.".into())));
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), RAW, "nothing written before y");
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            RAW,
+            "nothing written before y"
+        );
         f.key(Key::Char('y'));
-        assert_eq!(f.status, format!("Updated {}. {}", p.display(), crate::RELOAD_HINT));
+        assert_eq!(
+            f.status,
+            format!("Updated {}. {}", p.display(), crate::RELOAD_HINT)
+        );
         let written = std::fs::read_to_string(&p).unwrap();
-        assert!(written.contains("Use clap 4 for args.") && written.contains("Use react 17 for UI.") && written.contains("license: MIT"));
+        assert!(
+            written.contains("Use clap 4 for args.")
+                && written.contains("Use react 17 for UI.")
+                && written.contains("license: MIT")
+        );
         assert!(matches!(f.screen, Screen::Pick { .. }));
     }
 
@@ -673,7 +933,9 @@ mod tests {
         let mut f = reviewing(d.path(), items());
         f.key(Key::Enter);
         assert!(matches!(f.screen, Screen::Diff { .. }));
-        for k in [Key::Down, Key::Char('n'), Key::Char('x'), Key::Esc] { f.key(k); }
+        for k in [Key::Down, Key::Char('n'), Key::Char('x'), Key::Esc] {
+            f.key(k);
+        }
         assert!(matches!(f.screen, Screen::Review(_)));
         assert_eq!(std::fs::read_to_string(&p).unwrap(), RAW);
         assert_eq!(f.key(Key::Esc), Effect::None);
@@ -686,8 +948,13 @@ mod tests {
         let (d, p) = setup();
         let mut f = reviewing(d.path(), vec![unverified("tokio")]);
         assert_eq!(f.status, NOTHING_TO_UPDATE);
-        for k in [Key::Char('d'), Key::Enter, Key::Char('y'), Key::Char(' ')] { f.key(k); }
-        assert!(matches!(f.screen, Screen::Review(_)), "no diff when nothing is outdated");
+        for k in [Key::Char('d'), Key::Enter, Key::Char('y'), Key::Char(' ')] {
+            f.key(k);
+        }
+        assert!(
+            matches!(f.screen, Screen::Review(_)),
+            "no diff when nothing is outdated"
+        );
         let f2 = reviewing(d.path(), vec![]);
         assert_eq!(f2.status, NOTHING_TO_UPDATE);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), RAW);
