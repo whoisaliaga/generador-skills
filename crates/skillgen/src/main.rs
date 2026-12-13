@@ -540,6 +540,7 @@ fn run_check(live: bool, json: bool, dotenv_path: &Path) -> ! {
         dotenv,
         credentials,
         credentials_mode: credentials_path.as_deref().and_then(userconfig::file_mode),
+        config_dir_mode: dir.as_deref().and_then(userconfig::file_mode),
         config_dir: dir,
         cwd_toml: None,
     };
@@ -577,9 +578,26 @@ fn load_cli_config() -> FileConfig {
 }
 
 fn main() -> std::io::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // `--version` and `--help` answer before anything is read from disk, so a malformed dotenv or
+    // credentials file can never stop them. `--json` with either is a usage error (exit 2).
+    match check::parse_invocation(&args) {
+        Ok((check::Cmd::Version, _)) => {
+            println!("{}", check::version_line());
+            return Ok(());
+        }
+        Ok((check::Cmd::Help, _)) => {
+            println!("{}", check::help_text());
+            return Ok(());
+        }
+        Err(usage) => {
+            eprintln!("{usage}");
+            std::process::exit(2);
+        }
+        Ok(_) => {}
+    }
     // Fix the config directory from the real environment before any dotenv file can change it.
     let _ = config_dir();
-    let args: Vec<String> = std::env::args().skip(1).collect();
     // `--json` picks the JSON variant of the same command; exit codes are identical.
     use skillgen_tui::cli;
     let (mut out_lock, mut err_lock) = (std::io::stdout().lock(), std::io::stderr().lock());
@@ -632,6 +650,8 @@ fn main() -> std::io::Result<()> {
         Ok((check::Cmd::Check { live }, json)) => {
             run_check(live, json, Path::new(concat!(".", "env")))
         }
+        // Answered above, before any file was read.
+        Ok((check::Cmd::Version | check::Cmd::Help, _)) => unreachable!("handled before loading"),
         Ok((check::Cmd::Init { force }, json)) => {
             let code = userconfig::run_init(force, json, |k| std::env::var(k).ok(), out, err);
             std::process::exit(code)

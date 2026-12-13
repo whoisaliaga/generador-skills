@@ -194,6 +194,13 @@ pub fn load_env_chain(cwd_dotenv: &Path, config_dir: Option<&Path>) -> Result<()
     Ok(())
 }
 
+/// A config directory is unsafe only when group or others can WRITE it (`mode & 0o022 != 0`):
+/// whoever can write there can replace `credentials` or `config.toml`. Being readable alone is
+/// not a problem for the directory.
+pub fn dir_permissions_too_open(mode: u32) -> bool {
+    mode & 0o022 != 0
+}
+
 /// True when group or others have any permission bit. A credentials file (`mode & 0o077 != 0`)
 /// is readable by other users and `skillgen check` reports it.
 pub fn permissions_too_open(mode: u32) -> bool {
@@ -221,6 +228,8 @@ pub struct InitOutcome {
     pub config_dir: PathBuf,
     pub created: Vec<PathBuf>,
     pub kept: Vec<PathBuf>,
+    /// Things the user must fix by hand; `init` never changes what it did not create.
+    pub warnings: Vec<String>,
 }
 
 /// Creates `dir` (mode 0700 on Unix) and writes `config.toml` and `credentials` (mode 0600),
@@ -228,8 +237,17 @@ pub struct InitOutcome {
 pub fn init(dir: &Path, force: bool) -> Result<InitOutcome, String> {
     let existed = dir.exists();
     fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let mut warnings = Vec::new();
     if !existed {
         restrict_dir(dir)?;
+    } else if file_mode(dir).is_some_and(dir_permissions_too_open) {
+        // Never change the mode of a directory we did not create: report it instead. A user who
+        // can write there could swap `credentials` or point `base_url` at their own server.
+        warnings.push(format!(
+            "the config directory {} is writable by group or others, so another local user could replace your credentials or config.toml; fix: chmod 700 {}",
+            dir.display(),
+            dir.display()
+        ));
     }
     let mut created = Vec::new();
     let mut kept = Vec::new();
@@ -248,6 +266,7 @@ pub fn init(dir: &Path, force: bool) -> Result<InitOutcome, String> {
         config_dir: dir.to_path_buf(),
         created,
         kept,
+        warnings,
     })
 }
 
@@ -263,27 +282,61 @@ fn restrict_dir(_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Writes `bytes` to `path` through a private temp file in the same directory that is renamed
+/// over the target, so a failed or interrupted write never truncates the file that is already
+/// there. `write` is the seam tests use to simulate a failing write.
+fn write_atomic(
+    path: &Path,
+    bytes: &[u8],
+    write: impl Fn(&mut fs::File, &[u8]) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| CREDENTIALS_FILE.to_string());
+    // Same directory (so `rename` stays atomic), unique per process, never the target itself.
+    let tmp = dir.join(format!("{name}.tmp-{}", std::process::id()));
+    let fail = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
+    let result = create_private(&tmp)
+        .and_then(|mut f| {
+            write(&mut f, bytes)?;
+            f.sync_all()?;
+            Ok(())
+        })
+        .and_then(|()| fs::rename(&tmp, path));
+    match result {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            // Only the temp file we were about to create or created is removed; the target is
+            // never touched.
+            let _ = fs::remove_file(&tmp);
+            Err(fail(e))
+        }
+    }
+}
+
+/// Creates a brand-new file that only the user can read and write, from the moment it exists.
 #[cfg(unix)]
-fn write_private(path: &Path, text: &str) -> Result<(), String> {
+fn create_private(path: &Path) -> std::io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    let mut f = fs::OpenOptions::new()
+    fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(path)
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    f.write_all(text.as_bytes())
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    // The umask can only clear bits, but a file that already existed keeps its old mode.
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        .map_err(|e| format!("cannot set the permissions of {}: {e}", path.display()))
 }
 
 #[cfg(not(unix))]
+fn create_private(path: &Path) -> std::io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
 fn write_private(path: &Path, text: &str) -> Result<(), String> {
-    fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    write_atomic(path, text.as_bytes(), |f, bytes| f.write_all(bytes))
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -292,6 +345,8 @@ struct InitJson {
     config_dir: Option<String>,
     created: Vec<String>,
     kept: Vec<String>,
+    /// Always present: empty when nothing needs a manual fix.
+    warnings: Vec<String>,
     error: Option<String>,
 }
 
@@ -310,6 +365,7 @@ pub fn run_init(
         config_dir: None,
         created: Vec::new(),
         kept: Vec::new(),
+        warnings: Vec::new(),
         error: None,
     };
     let mut human = String::new();
@@ -329,6 +385,11 @@ pub fn run_init(
                     rec.ok = true;
                     rec.created = o.created.iter().map(|p| p.display().to_string()).collect();
                     rec.kept = o.kept.iter().map(|p| p.display().to_string()).collect();
+                    rec.warnings = o.warnings.clone();
+                    // Always on stderr: it is advice the user must act on, not command output.
+                    for w in &o.warnings {
+                        let _ = writeln!(err, "warning: {w}");
+                    }
                     for p in &o.created {
                         let _ = writeln!(human, "Created {}", p.display());
                     }
@@ -805,7 +866,7 @@ mod tests {
         let v = one_object(
             &out,
             "init",
-            &["ok", "config_dir", "created", "kept", "error"],
+            &["ok", "config_dir", "created", "kept", "warnings", "error"],
         );
         assert_eq!(v["ok"], true);
         assert_eq!(v["config_dir"], dir_s);
@@ -836,7 +897,7 @@ mod tests {
         let v = one_object(
             &String::from_utf8(out).unwrap(),
             "init",
-            &["ok", "config_dir", "created", "kept", "error"],
+            &["ok", "config_dir", "created", "kept", "warnings", "error"],
         );
         assert_eq!(v["created"], serde_json::json!([]));
         assert_eq!(v["kept"].as_array().unwrap().len(), 2);
@@ -845,7 +906,7 @@ mod tests {
         let v = one_object(
             &String::from_utf8(out).unwrap(),
             "init",
-            &["ok", "config_dir", "created", "kept", "error"],
+            &["ok", "config_dir", "created", "kept", "warnings", "error"],
         );
         assert_eq!(v["created"].as_array().unwrap().len(), 2);
     }
@@ -859,12 +920,222 @@ mod tests {
         let v = one_object(
             &out,
             "init",
-            &["ok", "config_dir", "created", "kept", "error"],
+            &["ok", "config_dir", "created", "kept", "warnings", "error"],
         );
         assert_eq!(v["ok"], false);
         assert_eq!(v["config_dir"], serde_json::Value::Null);
         assert!(v["error"].as_str().unwrap().contains(CONFIG_DIR_ENV));
         assert!(String::from_utf8(err).unwrap().contains(CONFIG_DIR_ENV));
+    }
+
+    // ---- config directory permissions (A1) ----
+
+    #[test]
+    fn dir_permissions_too_open_flags_only_group_or_other_write_bits() {
+        // Readable-by-others alone is not a problem for the directory, only writable.
+        for (mode, too_open) in [
+            (0o700, false),
+            (0o750, false),
+            (0o755, false),
+            (0o500, false),
+            (0o600, false),
+            (0o770, true),
+            (0o777, true),
+            (0o702, true),
+            (0o757, true),
+        ] {
+            assert_eq!(dir_permissions_too_open(mode), too_open, "{mode:o}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn init_warns_about_an_existing_unsafe_dir_and_leaves_its_mode_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("cfg");
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
+        let o = init(&dir, false).unwrap();
+        assert_eq!(o.created.len(), 2, "the missing files are still created");
+        let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o777,
+            "init never changes a directory it did not create"
+        );
+        assert_eq!(o.warnings.len(), 1, "{:?}", o.warnings);
+        assert!(
+            o.warnings[0].contains(&format!("chmod 700 {}", dir.display())),
+            "{}",
+            o.warnings[0]
+        );
+
+        // A directory init creates itself is 0700 and needs no warning.
+        let fresh = d.path().join("fresh");
+        let o = init(&fresh, false).unwrap();
+        assert!(o.warnings.is_empty(), "{:?}", o.warnings);
+        let mode = fs::metadata(&fresh).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_init_reports_an_unsafe_config_dir_as_a_warning() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("cfg");
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
+        let dir_s = dir.display().to_string();
+        let e = env(&[(CONFIG_DIR_ENV, &dir_s)]);
+        let fix = format!("chmod 700 {dir_s}");
+
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run_init(false, false, &e, &mut out, &mut err);
+        assert_eq!(code, 0, "a warning never fails init");
+        let out = String::from_utf8(out).unwrap();
+        let err = String::from_utf8(err).unwrap();
+        assert!(out.contains("Created"), "{out}");
+        assert!(err.contains(&fix), "the warning goes to stderr: {err}");
+        let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o777);
+
+        // JSON keeps the schema and every existing key, and adds the warning.
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_init(false, true, &e, &mut out, &mut err);
+        assert_eq!(code, 0);
+        let out = String::from_utf8(out).unwrap();
+        let v = one_object(
+            &out,
+            "init",
+            &["ok", "config_dir", "created", "kept", "warnings", "error"],
+        );
+        assert_eq!(v["ok"], true);
+        let warnings: Vec<&str> = v["warnings"]
+            .as_array()
+            .expect("a warnings array")
+            .iter()
+            .map(|w| w.as_str().unwrap())
+            .collect();
+        assert_eq!(warnings.len(), 1, "{out}");
+        assert!(warnings[0].contains(&fix), "{}", warnings[0]);
+        assert!(
+            String::from_utf8(err).unwrap().contains(&fix),
+            "human warning goes to stderr in JSON mode"
+        );
+
+        // A safe directory produces an empty array, never a missing key.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        run_init(false, true, &e, &mut out, &mut err);
+        let v = one_object(
+            &String::from_utf8(out).unwrap(),
+            "init",
+            &["ok", "config_dir", "created", "kept", "warnings", "error"],
+        );
+        assert_eq!(v["warnings"], serde_json::json!([]));
+    }
+
+    // ---- atomic writes (A2) ----
+
+    #[cfg(unix)]
+    #[test]
+    fn init_force_is_atomic_and_leaves_no_temp_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("cfg");
+        init(&dir, false).unwrap();
+        fs::write(credentials_path(&dir), "LLM_API_KEY=fake-value-1234\n").unwrap();
+
+        for _ in 0..2 {
+            let o = init(&dir, true).unwrap();
+            assert_eq!(o.created, vec![config_path(&dir), credentials_path(&dir)]);
+            assert_eq!(
+                fs::read_to_string(credentials_path(&dir)).unwrap(),
+                CREDENTIALS_TEMPLATE
+            );
+            let mode = fs::metadata(credentials_path(&dir))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+            // Only the two documented files remain: the temp file was renamed, not left behind.
+            let mut names: Vec<String> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            assert_eq!(
+                names,
+                vec![CONFIG_FILE.to_string(), CREDENTIALS_FILE.into()]
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_atomic_write_leaves_the_original_file_byte_identical() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("cfg");
+        init(&dir, false).unwrap();
+        let creds = credentials_path(&dir);
+        let original = b"LLM_API_KEY=fake-value-1234\n";
+        fs::write(&creds, original).unwrap();
+
+        // An injected failing writer: the temp file is removed and the target keeps its bytes.
+        let err = write_atomic(&creds, b"new template\n", |_f, _b| {
+            Err(std::io::Error::other("simulated write failure"))
+        })
+        .unwrap_err();
+        assert!(err.contains(&creds.display().to_string()), "{err}");
+        assert_eq!(fs::read(&creds).unwrap(), original);
+        assert_eq!(mode_of(&creds), 0o600);
+        let leftovers: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".tmp-") || *n == "new template\\n")
+            .collect();
+        assert!(leftovers.is_empty(), "left behind: {leftovers:?}");
+
+        // The temp file is private from the moment it is created.
+        write_atomic(&creds, b"shown to the writer\n", |f, b| {
+            let mode = mode_of(
+                &creds.with_file_name(format!("{CREDENTIALS_FILE}.tmp-{}", std::process::id())),
+            );
+            assert_eq!(mode, 0o600, "the temp file starts private");
+            f.write_all(b)
+        })
+        .unwrap();
+        assert_eq!(fs::read(&creds).unwrap(), b"shown to the writer\n");
+
+        // A directory squatting on the temp path makes the write fail; the original survives.
+        fs::write(&creds, original).unwrap();
+        let squatter = dir.join(format!("{CREDENTIALS_FILE}.tmp-{}", std::process::id()));
+        fs::create_dir(&squatter).unwrap();
+        let err = init(&dir, true).unwrap_err();
+        assert!(err.contains(&creds.display().to_string()), "{err}");
+        assert_eq!(fs::read(&creds).unwrap(), original);
+        assert_eq!(mode_of(&creds), 0o600);
+        // Only the blocker the test created itself is still there.
+        assert!(squatter.is_dir());
+        let leftovers: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| {
+                n.contains(".tmp-")
+                    && *n != format!("{CREDENTIALS_FILE}.tmp-{}", std::process::id())
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "left behind: {leftovers:?}");
+    }
+
+    #[cfg(unix)]
+    fn mode_of(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(p).unwrap().permissions().mode() & 0o777
     }
 
     #[test]

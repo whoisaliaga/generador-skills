@@ -12,7 +12,9 @@ pub const KEYS: [&str; 3] = ["LLM_API_KEY", "TAVILY_API_KEY", "GITHUB_TOKEN"];
 pub const DEFAULT_TAVILY_URL: &str = "https://api.tavily.com";
 pub const DEFAULT_GITHUB_URL: &str = "https://api.github.com";
 pub const LIVE_TIMEOUT: Duration = Duration::from_secs(8);
-pub const USAGE: &str = "usage:\n  skillgen                 start the interactive TUI\n  skillgen check           diagnose secrets and settings (never prints secret values)\n  skillgen check --live    also ask each service whether it accepts the key (spends 1 Tavily credit)\n  skillgen lint <path>     lint a SKILL.md or skill folder (exit 0 ok/warnings, 1 errors, 2 usage/unreadable)\n  skillgen create --name <n> --purpose <text> [--stack <s>] [--level <l>] [--language <lang>]\n                  [--out <dir>] [--overwrite] [--dry-run]\n                           generate a skill without the TUI; never writes when lint finds errors\n                           (exit 0 written/dry run ok, 1 runtime failure, 2 usage/validation)\n  skillgen update <path> [--yes]\n                           check a SKILL.md or skill folder against the registries and show the diff;\n                           writes only with --yes (exit 0 ok, 1 runtime failure, 2 usage/unreadable)\n  skillgen suggest <path>  report up to 5 topics the market covers and the skill does not, each with a\n                           search-result URL (needs TAVILY_API_KEY); never edits the skill\n                           (exit 0 ok, 1 runtime failure, 2 usage/unreadable)\n  skillgen init [--force]\n                           create the user config directory with a commented config.toml and a\n                           private credentials file; existing files are kept unless --force\n                           (exit 0 ok, 1 I/O failure or no config dir, 2 usage)\n  --json                   with create, update, suggest, lint, check or init (before or after its\n                           arguments): print exactly one JSON object (schema skillgen/1) on\n                           stdout, human text on stderr; exit codes do not change";
+pub const USAGE: &str = "usage:\n  skillgen                 start the interactive TUI\n  skillgen check           diagnose secrets and settings (never prints secret values)\n  skillgen check --live    also ask each service whether it accepts the key (spends 1 Tavily credit)\n  skillgen lint <path>     lint a SKILL.md or skill folder (exit 0 ok/warnings, 1 errors, 2 usage/unreadable)\n  skillgen create --name <n> --purpose <text> [--stack <s>] [--level <l>] [--language <lang>]\n                  [--out <dir>] [--overwrite] [--dry-run]\n                           generate a skill without the TUI; never writes when lint finds errors\n                           (exit 0 written/dry run ok, 1 runtime failure, 2 usage/validation)\n  skillgen update <path> [--yes]\n                           check a SKILL.md or skill folder against the registries and show the diff;\n                           writes only with --yes (exit 0 ok, 1 runtime failure, 2 usage/unreadable)\n  skillgen suggest <path>  report up to 5 topics the market covers and the skill does not, each with a\n                           search-result URL (needs TAVILY_API_KEY); never edits the skill\n                           (exit 0 ok, 1 runtime failure, 2 usage/unreadable)\n  skillgen init [--force]\n                           create the user config directory with a commented config.toml and a\n                           private credentials file; existing files are kept unless --force\n                           (exit 0 ok, 1 I/O failure or no config dir, 2 usage)\n  skillgen --version | -V  print the version and exit 0 (no config file is read)
+  skillgen --help | -h     print this usage on stdout and exit 0 (also: skillgen help)
+  --json                   with create, update, suggest, lint, check or init (before or after its\n                           arguments): print exactly one JSON object (schema skillgen/1) on\n                           stdout, human text on stderr; exit codes do not change";
 pub const TAVILY_NOTICE: &str =
     "Note: the Tavily live check runs one real search and spends 1 Tavily credit.";
 
@@ -20,12 +22,24 @@ pub const TAVILY_NOTICE: &str =
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
     Tui,
+    Version,
+    Help,
     Check { live: bool },
     Lint { path: String },
     Create(CreateArgs),
     Update { path: String, yes: bool },
     Suggest { path: String },
     Init { force: bool },
+}
+
+/// `skillgen <version>`, the line `--version`/`-V` prints.
+pub fn version_line() -> String {
+    format!("skillgen {}", env!("CARGO_PKG_VERSION"))
+}
+
+/// The usage text `--help`/`-h`/`help` prints on stdout.
+pub fn help_text() -> &'static str {
+    USAGE
 }
 
 /// `Err` carries the usage text; the caller prints it and exits with 2.
@@ -37,6 +51,9 @@ pub fn parse_args(args: &[String]) -> Result<Cmd, &'static str> {
         .as_slice()
     {
         [] => Ok(Cmd::Tui),
+        // Handled before any config or dotenv file is loaded, so a broken file cannot stop them.
+        ["--version"] | ["-V"] => Ok(Cmd::Version),
+        ["--help"] | ["-h"] | ["help"] => Ok(Cmd::Help),
         ["check"] => Ok(Cmd::Check { live: false }),
         ["check", "--live"] => Ok(Cmd::Check { live: true }),
         ["lint", path] => Ok(Cmd::Lint {
@@ -63,7 +80,8 @@ pub fn parse_invocation(args: &[String]) -> Result<(Cmd, bool), &'static str> {
         1 => {
             let rest: Vec<String> = args.iter().filter(|a| *a != "--json").cloned().collect();
             match parse_args(&rest)? {
-                Cmd::Tui => Err(USAGE),
+                // Neither has a JSON form: a usage error, so nothing is printed on stdout.
+                Cmd::Tui | Cmd::Version | Cmd::Help => Err(USAGE),
                 cmd => Ok((cmd, true)),
             }
         }
@@ -256,6 +274,8 @@ pub struct Files {
     pub credentials: CredentialsState,
     /// Permission bits of the credentials file (Unix only; `None` when missing or not applicable).
     pub credentials_mode: Option<u32>,
+    /// Permission bits of the config directory (Unix only; `None` when unknown or not applicable).
+    pub config_dir_mode: Option<u32>,
     pub config_dir: Option<PathBuf>,
     /// Current-directory settings file; `None` means `skillgen.toml` in the working directory.
     pub cwd_toml: Option<PathBuf>,
@@ -373,6 +393,7 @@ pub struct Report {
     pub dotenv: Dotenv,
     pub credentials: CredentialsState,
     pub credentials_mode: Option<u32>,
+    pub config_dir_mode: Option<u32>,
     pub config_dir: Option<PathBuf>,
     pub config: ConfigState,
     pub toml: TomlChoice,
@@ -395,6 +416,7 @@ pub fn build_report(env: &Env, files: Files) -> Report {
         dotenv: files.dotenv,
         credentials: files.credentials,
         credentials_mode: files.credentials_mode,
+        config_dir_mode: files.config_dir_mode,
         config_dir: files.config_dir,
         config,
         settings: settings(&file, env, toml.source.label()),
@@ -489,6 +511,11 @@ pub fn problem_count(report: &Report) -> usize {
                 .credentials_mode
                 .is_some_and(crate::userconfig::permissions_too_open),
         )
+        + usize::from(
+            report
+                .config_dir_mode
+                .is_some_and(crate::userconfig::dir_permissions_too_open),
+        )
         + usize::from(matches!(report.config, ConfigState::Invalid(_)))
         + live
 }
@@ -581,6 +608,15 @@ pub fn render(report: &Report) -> String {
                 .to_string(),
         }
     );
+    if let (Some(dir), Some(mode)) = (&report.config_dir, report.config_dir_mode) {
+        if crate::userconfig::dir_permissions_too_open(mode) {
+            let _ = writeln!(
+                o,
+                "  PROBLEM: writable by group or others, so another local user could replace your credentials or config.toml; fix: chmod 700 {}",
+                dir.display()
+            );
+        }
+    }
     let _ = writeln!(o, "credentials file: {}", credentials_line(report));
     if let (Some(dir), Some(mode)) = (&report.config_dir, report.credentials_mode) {
         if crate::userconfig::permissions_too_open(mode) {
@@ -706,6 +742,8 @@ pub struct SettingsJson {
     pub toml_status: String,
     /// User config directory, `null` when it cannot be resolved.
     pub config_dir: Option<String>,
+    /// Permission bits of the config directory, `null` when unknown or not applicable.
+    pub config_dir_mode: Option<u32>,
     /// Which settings file won: `cwd` (`./skillgen.toml`), `user` (config dir) or `none`.
     pub toml_source: String,
     pub out_dir: SettingJson,
@@ -753,6 +791,7 @@ pub fn to_json(report: &Report) -> CheckJson {
     let settings = SettingsJson {
         dotenv_loaded: report.dotenv == Dotenv::Loaded,
         config_dir: report.config_dir.as_ref().map(|d| d.display().to_string()),
+        config_dir_mode: report.config_dir_mode,
         toml_source: report.toml.source.json().to_string(),
         toml_status: match &report.config {
             ConfigState::NotFound => "not_found".into(),
@@ -905,6 +944,43 @@ mod tests {
     }
 
     // ---- args ----
+
+    #[test]
+    fn args_select_version_and_help() {
+        for a in [&["--version"][..], &["-V"]] {
+            assert_eq!(parse_args(&args(a)), Ok(Cmd::Version), "{a:?}");
+        }
+        for a in [&["--help"][..], &["-h"], &["help"]] {
+            assert_eq!(parse_args(&args(a)), Ok(Cmd::Help), "{a:?}");
+        }
+        // Unknown or extra flags stay usage errors.
+        for bad in [
+            &["-v"][..],
+            &["-H"],
+            &["version"],
+            &["--version", "x"],
+            &["help", "x"],
+            &["--help", "--json"],
+        ] {
+            assert_eq!(parse_args(&args(bad)), Err(USAGE), "{bad:?}");
+        }
+        // `--json` has no JSON form for them: usage error, nothing on stdout.
+        for bad in [&["--version", "--json"][..], &["--json", "--help"]] {
+            assert_eq!(sargs(bad), Err(USAGE), "{bad:?}");
+        }
+        // Both are documented in the usage text.
+        for needle in ["--version", "--help", "-h", "-V"] {
+            assert!(USAGE.contains(needle), "usage lacks {needle}");
+        }
+    }
+
+    #[test]
+    fn version_line_names_the_package_and_its_version() {
+        let v = version_line();
+        assert_eq!(v, format!("skillgen {}", env!("CARGO_PKG_VERSION")));
+        assert!(!v.contains('\n'), "one line: {v}");
+        assert!(help_text().starts_with("usage:"));
+    }
 
     #[test]
     fn args_select_tui_check_or_usage() {
@@ -1706,6 +1782,7 @@ mod tests {
                 "dotenv_loaded",
                 "toml_status",
                 "config_dir",
+                "config_dir_mode",
                 "toml_source",
                 "out_dir",
                 "model",
@@ -2095,6 +2172,67 @@ mod tests {
         );
         assert_eq!(exit_code(&private), 0);
         assert!(!render(&private).contains("chmod 600"));
+    }
+
+    #[test]
+    fn a_config_dir_writable_by_group_or_others_is_a_problem() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = d.path().join("cfg");
+        std::fs::create_dir_all(&cfg).unwrap();
+        let a = env(&[("LLM_API_KEY", SECRET)]);
+        let (sh, al) = (look(&a), look(&a));
+        let env = Env::two(&sh, &al);
+        let report = |mode: u32| {
+            build_report(
+                &env,
+                Files {
+                    credentials_mode: Some(0o600),
+                    config_dir_mode: Some(mode),
+                    config_dir: Some(cfg.clone()),
+                    ..Default::default()
+                },
+            )
+        };
+
+        let open = report(0o777);
+        assert_eq!(exit_code(&open), 1);
+        let text = render(&open);
+        assert!(
+            text.contains(&format!("chmod 700 {}", cfg.display())),
+            "{text}"
+        );
+        assert!(text.contains("PROBLEM"), "{text}");
+        assert_masked(&text, &[SECRET]);
+        let v = serde_json::to_value(to_json(&open)).unwrap();
+        assert_eq!(v["problems"], 1, "{v}");
+        assert_eq!(v["settings"]["config_dir_mode"], 0o777);
+
+        // Group/other READ access alone is not a problem for the directory.
+        for mode in [0o700, 0o750, 0o755] {
+            let safe = report(mode);
+            assert_eq!(exit_code(&safe), 0);
+            assert!(!render(&safe).contains("chmod 700"), "{mode:o}");
+            assert_eq!(
+                serde_json::to_value(to_json(&safe)).unwrap()["settings"]["config_dir_mode"],
+                mode
+            );
+        }
+
+        // A directory whose mode cannot be read (non-Unix or missing) adds no problem.
+        let unknown = build_report(
+            &env,
+            Files {
+                credentials_mode: Some(0o600),
+                config_dir_mode: None,
+                config_dir: Some(cfg),
+                ..Default::default()
+            },
+        );
+        assert_eq!(exit_code(&unknown), 0);
+        assert_eq!(
+            serde_json::to_value(to_json(&unknown)).unwrap()["settings"]["config_dir_mode"],
+            Value::Null
+        );
     }
 
     #[test]

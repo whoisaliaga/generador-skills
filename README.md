@@ -30,6 +30,10 @@ The start screen offers `c` (create), `u` (update) and Esc/`q` (quit).
 findings. Warnings never block saving; with lint errors, `s`/`o` asks for a second key press
 (`y` saves, any other key cancels and writes nothing).
 
+Useful before anything else: `skillgen --version` (`-V`) prints `skillgen <version>` and
+`skillgen --help` (`-h`, or `skillgen help`) prints the usage on stdout; both exit 0 and read no
+config file, dotenv file or network. `--json` with either is a usage error (exit 2).
+
 ### Output format (Gentle Pi style guide)
 
 Created skills follow the Gentle Pi skill style guide:
@@ -173,10 +177,19 @@ skillgen init           # creates what is missing, keeps existing files
 skillgen init --force   # rewrites both files (the old ones are replaced)
 ```
 
+`--force` is atomic: the new content goes to a private temp file in the same directory (mode
+`0600` from the start) and is renamed over the target, so an interrupted write never truncates the
+credentials you already had.
+
 The directory is, in order: `SKILLGEN_CONFIG_DIR` when set (the explicit override), then
 `$XDG_CONFIG_HOME/skillgen`, then `~/.config/skillgen`, then `%APPDATA%\skillgen`, then
 `%USERPROFILE%\AppData\Roaming\skillgen`. With none of those available it exits 1 and says to set
 `SKILLGEN_CONFIG_DIR`.
+
+If the config directory already exists and is writable by group or others
+(`mode & 0o022 != 0`), `init` does not change its mode: it still creates the missing files, exits
+0, prints a warning on stderr with the exact fix (`chmod 700 <dir>`) and adds it to the `warnings`
+array of its `--json` object.
 
 Only `LLM_API_KEY=` is active in `credentials`; `TAVILY_API_KEY` and `GITHUB_TOKEN` are
 commented out. The header says where to get each key and that the file must stay private. The
@@ -217,8 +230,11 @@ neither was set). The last line is the summary with the exit code.
 
 On Unix, when `<config dir>/credentials` exists and is readable by group or others
 (`mode & 0o077 != 0`), `check` prints a `PROBLEM:` line with the exact fix
-`chmod 600 <path>` and exits 1. The TUI and the other subcommands never fail because of it. The
-check is skipped on Windows.
+`chmod 600 <path>` and exits 1. The config directory itself is checked too: when it is writable by
+group or others (`mode & 0o022 != 0`, so another local user could swap `credentials` or
+`config.toml`), `check` prints a `PROBLEM:` with the fix `chmod 700 <dir>` and exits 1. The TUI
+and the other subcommands never fail because of either permission problem. Both checks are
+skipped on Windows.
 
 `--live` is opt-in; without it no connection is made. For every key that is set and well-formed it
 asks the service, with a short timeout, and prints `OK` or the HTTP status with a hint (401/403 =
@@ -308,12 +324,13 @@ check:   {"ok":bool,
                       "origin":"shell|dotenv|credentials|none", "length":N,
                       "format_ok":bool, "problems":[str]}],
           "settings":{"dotenv_loaded":bool, "toml_status":str,
-                      "config_dir":str|null, "toml_source":"cwd|user|none",
+                      "config_dir":str|null, "config_dir_mode":N|null,
+                      "toml_source":"cwd|user|none",
                       "out_dir":{"value":str, "source":str}, "model":{"value":str, "source":str},
                       "base_url":{"value":str, "source":str}},
           "live":[{"service":str, "ok":bool, "detail":str}] | null, "problems":N}
 init:    {"ok":bool, "config_dir":str|null, "created":[str], "kept":[str],
-          "error":str|null}
+          "warnings":[str], "error":str|null}
 ```
 
 Field notes:
@@ -333,11 +350,15 @@ Field notes:
   `origin` is `shell`, `dotenv`, `credentials` or `none`. `toml_status` is `not_found`, `parsed`
   or `invalid: <reason>`; `toml_source` says which settings file won (`cwd` = `./skillgen.toml`,
   `user` = `<config dir>/config.toml`, `none` = defaults) and `config_dir` is `null` when it
-  cannot be resolved. `live` is `null` without `--live`; `detail` is the same text as the report
+  cannot be resolved. `config_dir_mode` is the directory's permission bits on Unix (`null` when
+  unknown or not applicable). `live` is `null` without `--live`; `detail` is the same text as the report
   line. `problems` is the total count that decides the exit code (it also counts a malformed
-  credentials file and a credentials file readable by group or others).
+  credentials file, a credentials file readable by group or others and a config directory
+  writable by group or others).
 - `init`: `created` and `kept` are file paths; `ok` is `false` with `error` set (exit 1) when the
-  config directory cannot be resolved or a file cannot be written. `--json` still never prints a
+  config directory cannot be resolved or a file cannot be written. `warnings` is always present
+  (empty when nothing needs a manual fix) and holds, for example, the `chmod 700 <dir>` hint for a
+  pre-existing config directory writable by group or others. `--json` still never prints a
   secret value.
 
 Example: an agent checks a skill and reads the proposed changes.
