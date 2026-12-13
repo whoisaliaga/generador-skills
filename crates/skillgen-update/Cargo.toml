@@ -1,0 +1,9 @@
+[package]
+name = "skillgen-update"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+skillgen-core = { path = "../skillgen-core" }
+skillgen-research = { path = "../skillgen-research" }
+serde_json = "1"
