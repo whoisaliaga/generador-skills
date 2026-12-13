@@ -19,7 +19,7 @@ Update mode and market research follow after the MVP.
 - T4 S2,S3: `skillgen-tui` create flow + `skillgen` binary — inline — commit: 65afeb5
 - T6 S4,S5: `skillgen.toml` config (out_dir, model, base_url; never the key); env vars override file — inline — commit: 8012c97
 - T7 S5: load dotenv file at startup, shell vars win — inline — commit: b01c9c7
-- T5a S6,S8: `skillgen-research` crate: `Source` trait + registry sources (crates.io, npm, PyPI, GitHub Releases, endoflife.date), base URLs injectable, tested with a local mock server — inline — commit: pending
+- T5a S6,S8: `skillgen-research` crate: `Source` trait + registry sources (crates.io, npm, PyPI, GitHub Releases, endoflife.date), base URLs injectable, tested with a local mock server — inline — commit: 5fce1fc
 - T5b S8: claims: LLM extracts claims as JSON, verifier classifies current/outdated/unverified against sources — inline — commit: pending
 - T5c S7,S8: minimal patch generation + line diff — inline — commit: pending
 - T5d S3,S7: TUI update mode (pick existing skill, per-change accept/reject with source, confirm before write) — inline — commit: pending
