@@ -49,7 +49,7 @@ CI runs the same three on Linux and macOS.
 - **Small commits.** Keep each commit around 400 changed lines or fewer, with its tests and docs, and
   use [Conventional Commits](https://www.conventionalcommits.org) (`feat:`, `fix:`, `docs:`, `chore:`).
   Run `cargo fmt` before committing, not in a separate sweeping commit that hides the real change.
-- **Docs.** If you add or change a command, flag or message, update `README.md`.
+- **Docs.** If you add or change a command, flag or message, update `docs/reference.md` (and the command table in `README.md` if it changes).
 
 ## Reporting bugs
 
