@@ -29,7 +29,7 @@ Update mode and market research follow after the MVP.
 - T5c S7,S8: minimal patch generation + line diff — inline — commit: 36bbfc9
 - T5d S3,S7: TUI update mode (pick existing skill, per-change accept/reject with source, confirm before write) — inline — commit: f4a2b27 (slice 1), 291c392 (slices 2-3)
 - T8 S10: `skillgen check [--live]` — worker — commit: 02a60db
-- T5e S6: Tavily web search source (key `TAVILY_API_KEY`, user is registering) — inline — commit: pending
+- T5e S6: Tavily web search source (key `TAVILY_API_KEY`, user is registering) — inline — commit: 229f8c9
 
 - T9 S9,S11: Gentle-style output (prompt, render with license/metadata, validation) + `skillgen lint` — commit: pending
 - T10 S12,S13: non-interactive subcommands + default `~/.agents/skills` + /reload hint — commit: pending
