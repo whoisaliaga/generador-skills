@@ -1,5 +1,5 @@
 //! `skillgen lint <path>` (S11): lint a SKILL.md file or a skill folder and report findings.
-use skillgen_core::{estimate_tokens, lint, Severity};
+use skillgen_core::{estimate_tokens, lint, LintFinding, Severity};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -34,7 +34,13 @@ pub fn run(path: &Path, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         }
     };
     let findings = lint(&text, folder.as_deref());
-    for f in &findings {
+    i32::from(report(&findings, &text, out) > 0)
+}
+
+/// One line per finding, then `summary: N errors, M warnings, ~T tokens (estimate)`.
+/// Returns the number of errors. Shared by `skillgen lint` and `skillgen create`.
+pub fn report(findings: &[LintFinding], text: &str, out: &mut dyn Write) -> usize {
+    for f in findings {
         let _ = writeln!(out, "{}", crate::finding_line(f));
     }
     let errors = findings.iter().filter(|f| f.severity == Severity::Error).count();
@@ -42,9 +48,9 @@ pub fn run(path: &Path, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         out,
         "summary: {errors} errors, {} warnings, ~{} tokens (estimate)",
         findings.len() - errors,
-        estimate_tokens(&text)
+        estimate_tokens(text)
     );
-    i32::from(errors > 0)
+    errors
 }
 
 #[cfg(test)]

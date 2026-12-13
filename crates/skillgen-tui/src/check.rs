@@ -2,7 +2,8 @@
 //!
 //! Nothing in this module stores a secret value in a struct, so `Debug` output is safe too.
 //! Live checks read the key from the lookup only to build the `Authorization` header.
-use crate::FileConfig;
+use crate::cli::{parse_create, parse_update, CreateArgs};
+use crate::{default_out_dir, DefaultFrom, FileConfig};
 use std::path::Path;
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ pub const KEYS: [&str; 3] = ["LLM_API_KEY", "TAVILY_API_KEY", "GITHUB_TOKEN"];
 pub const DEFAULT_TAVILY_URL: &str = "https://api.tavily.com";
 pub const DEFAULT_GITHUB_URL: &str = "https://api.github.com";
 pub const LIVE_TIMEOUT: Duration = Duration::from_secs(8);
-pub const USAGE: &str = "usage:\n  skillgen                 start the interactive TUI\n  skillgen check           diagnose secrets and settings (never prints secret values)\n  skillgen check --live    also ask each service whether it accepts the key (spends 1 Tavily credit)\n  skillgen lint <path>     lint a SKILL.md or skill folder (exit 0 ok/warnings, 1 errors, 2 usage/unreadable)";
+pub const USAGE: &str = "usage:\n  skillgen                 start the interactive TUI\n  skillgen check           diagnose secrets and settings (never prints secret values)\n  skillgen check --live    also ask each service whether it accepts the key (spends 1 Tavily credit)\n  skillgen lint <path>     lint a SKILL.md or skill folder (exit 0 ok/warnings, 1 errors, 2 usage/unreadable)\n  skillgen create --name <n> --purpose <text> [--stack <s>] [--level <l>] [--language <lang>]\n                  [--out <dir>] [--overwrite] [--dry-run]\n                           generate a skill without the TUI; never writes when lint finds errors\n                           (exit 0 written/dry run ok, 1 runtime failure, 2 usage/validation)\n  skillgen update <path> [--yes]\n                           check a SKILL.md or skill folder against the registries and show the diff;\n                           writes only with --yes (exit 0 ok, 1 runtime failure, 2 usage/unreadable)";
 pub const TAVILY_NOTICE: &str = "Note: the Tavily live check runs one real search and spends 1 Tavily credit.";
 
 /// What the binary should do for the given arguments (program name excluded).
@@ -19,6 +20,8 @@ pub enum Cmd {
     Tui,
     Check { live: bool },
     Lint { path: String },
+    Create(CreateArgs),
+    Update { path: String, yes: bool },
 }
 
 /// `Err` carries the usage text; the caller prints it and exits with 2.
@@ -28,6 +31,8 @@ pub fn parse_args(args: &[String]) -> Result<Cmd, &'static str> {
         ["check"] => Ok(Cmd::Check { live: false }),
         ["check", "--live"] => Ok(Cmd::Check { live: true }),
         ["lint", path] => Ok(Cmd::Lint { path: path.to_string() }),
+        ["create", rest @ ..] => parse_create(rest).map(Cmd::Create).ok_or(USAGE),
+        ["update", rest @ ..] => parse_update(rest).map(|(path, yes)| Cmd::Update { path, yes }).ok_or(USAGE),
         _ => Err(USAGE),
     }
 }
@@ -161,8 +166,12 @@ pub fn settings(file: &FileConfig, before: &dyn Fn(&str) -> Option<String>, afte
         Origin::Unset => "default".to_string(),
     };
     let lookup = |var: &str, default: &str| file.lookup(var, after).unwrap_or_else(|| default.to_string());
+    let out_source = match source("SKILLGEN_OUT_DIR", file.out_dir.is_some()) {
+        s if s != "default" => s,
+        _ => out_dir_default_label(default_out_dir(after).1).to_string(),
+    };
     vec![
-        Setting { name: "out_dir", value: file.out_dir(after), source: source("SKILLGEN_OUT_DIR", file.out_dir.is_some()) },
+        Setting { name: "out_dir", value: file.out_dir(after), source: out_source },
         Setting {
             name: "model",
             value: lookup("LLM_API_MODEL", skillgen_llm::DEFAULT_MODEL),
@@ -174,6 +183,15 @@ pub fn settings(file: &FileConfig, before: &dyn Fn(&str) -> Option<String>, afte
             source: source("LLM_API_BASE_URL", file.base_url.is_some()),
         },
     ]
+}
+
+/// Source label of a default out_dir.
+pub fn out_dir_default_label(from: DefaultFrom) -> &'static str {
+    match from {
+        DefaultFrom::Home => "default (HOME/.agents/skills)",
+        DefaultFrom::UserProfile => "default (USERPROFILE/.agents/skills)",
+        DefaultFrom::Fallback => "default (HOME and USERPROFILE unset)",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -508,6 +526,22 @@ mod tests {
         assert!(USAGE.contains("skillgen lint <path>"));
     }
 
+    #[test]
+    fn args_select_create_and_update_or_usage() {
+        assert_eq!(
+            parse_args(&args(&["create", "--name", "a", "--purpose", "p", "--dry-run"])),
+            Ok(Cmd::Create(CreateArgs { name: Some("a".into()), purpose: Some("p".into()), dry_run: true, ..Default::default() }))
+        );
+        assert_eq!(parse_args(&args(&["update", "s/a"])), Ok(Cmd::Update { path: "s/a".into(), yes: false }));
+        assert_eq!(parse_args(&args(&["update", "s/a", "--yes"])), Ok(Cmd::Update { path: "s/a".into(), yes: true }));
+        for bad in [&["create", "--bogus"][..], &["create", "--name"], &["update"], &["update", "a", "--force"], &["delete"], &["--yes"]] {
+            assert_eq!(parse_args(&args(bad)), Err(USAGE), "{bad:?}");
+        }
+        for needle in ["skillgen create --name <n> --purpose <text>", "--stack", "--level", "--language", "--out", "--overwrite", "--dry-run", "skillgen update <path> [--yes]"] {
+            assert!(USAGE.contains(needle), "usage lacks {needle}");
+        }
+    }
+
     // ---- origin ----
 
     #[test]
@@ -623,7 +657,18 @@ mod tests {
         assert_eq!((s[1].value.as_str(), s[1].source.as_str()), ("toml-model", "skillgen.toml"));
         let s = settings(&FileConfig::default(), &look(&none), &look(&none));
         assert_eq!((s[0].value.as_str(), s[1].value.as_str()), ("./skills", "gpt-4o"));
-        assert!(s.iter().all(|x| x.source == "default"));
+        assert_eq!(s[0].source, "default (HOME and USERPROFILE unset)");
+        assert!(s[1..].iter().all(|x| x.source == "default"));
+        let home = env(&[("HOME", "/h")]);
+        let s = settings(&FileConfig::default(), &look(&home), &look(&home));
+        assert_eq!(s[0].value, Path::new("/h").join(".agents/skills").display().to_string());
+        assert_eq!(s[0].source, "default (HOME/.agents/skills)");
+        let profile = env(&[("USERPROFILE", "/u")]);
+        let s = settings(&FileConfig::default(), &look(&profile), &look(&profile));
+        assert_eq!(s[0].source, "default (USERPROFILE/.agents/skills)");
+        // An existing skillgen.toml out_dir keeps winning over the new default.
+        let s = settings(&file, &look(&home), &look(&home));
+        assert_eq!((s[0].value.as_str(), s[0].source.as_str()), ("/toml/out", "skillgen.toml"));
     }
 
     #[test]

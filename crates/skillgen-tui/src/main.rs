@@ -10,7 +10,7 @@ use skillgen_llm::{chat, Config, Usage};
 use skillgen_research::{CratesIo, EndOfLife, GitHubReleases, Npm, PyPi, Source, WebSearch};
 use skillgen_tui::update::{web_search_from_env, entry_row, item_row, start_choice, Effect, Key, Screen as UpdateScreen, StartChoice, UpdateFlow};
 use skillgen_tui::check;
-use skillgen_tui::{build_prompt, load_env_file, parse_reply, save_created, CreatePreview, FileConfig, Form, Prefs, PreviewAction};
+use skillgen_tui::{build_prompt, load_env_file, parse_reply, save_created, saved_status, CreatePreview, FileConfig, Form, Prefs, PreviewAction};
 use skillgen_update::patch::DiffLine;
 use skillgen_update::{run_update_with_web, UpdateItem};
 use std::path::Path;
@@ -248,7 +248,7 @@ fn run(terminal: &mut DefaultTerminal, file: FileConfig) -> std::io::Result<()> 
                     PreviewAction::Cancelled => app.status = "Save cancelled; nothing written".into(),
                     PreviewAction::Save { overwrite } => {
                         app.status = match save_created(preview, Path::new(&prefs.out_dir), overwrite) {
-                            Ok(p) => format!("Saved {}", p.display()),
+                            Ok(p) => saved_status(&p),
                             Err(ExportError::AlreadyExists(p)) => format!("{} exists; press o to overwrite", p.display()),
                             Err(e) => e.to_string(),
                         };
@@ -285,12 +285,54 @@ fn run_check(live: bool, dotenv_path: &Path) -> ! {
     std::process::exit(code)
 }
 
+/// Dotenv file and `skillgen.toml` for `create`/`update`; a broken one is a runtime failure (1).
+fn load_cli_config() -> FileConfig {
+    if let Err(e) = load_env_file(Path::new(concat!(".", "env"))) {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+    match FileConfig::load(Path::new("skillgen.toml")) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match check::parse_args(&args) {
         Err(usage) => {
             eprintln!("{usage}");
             std::process::exit(2);
+        }
+        Ok(check::Cmd::Create(a)) => {
+            let file = load_cli_config();
+            let ask = |system: &str, user: &str| {
+                let cfg = Config::from_lookup(|k| file.lookup(k, |k| std::env::var(k).ok())).map_err(|e| e.to_string())?;
+                chat(&cfg, system, user).map(|r| r.content).map_err(|e| e.to_string())
+            };
+            let code = skillgen_tui::cli::create(
+                &a,
+                &file,
+                &|k| std::env::var(k).ok(),
+                ask,
+                &mut std::io::stdout().lock(),
+                &mut std::io::stderr().lock(),
+            );
+            std::process::exit(code)
+        }
+        Ok(check::Cmd::Update { path, yes }) => {
+            let file = load_cli_config();
+            let code = skillgen_tui::cli::update(
+                Path::new(&path),
+                yes,
+                |skill| analyze(skill, &file),
+                &mut std::io::stdout().lock(),
+                &mut std::io::stderr().lock(),
+            );
+            std::process::exit(code)
         }
         Ok(check::Cmd::Check { live }) => run_check(live, Path::new(concat!(".", "env"))),
         // Lint reads only the given file: no dotenv file, no config, no network.

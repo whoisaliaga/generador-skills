@@ -12,7 +12,8 @@ cargo run --bin skillgen
 The start screen offers `c` (create), `u` (update) and Esc/`q` (quit).
 
 **Create:** fill the form, press Enter to generate, review the preview, then `s` to save
-`<output dir>/<name>/SKILL.md` (`o` overwrites an existing one). The preview runs the linter
+`<output dir>/<name>/SKILL.md` (`o` overwrites an existing one; the output dir defaults to
+`~/.agents/skills`, see below). The preview runs the linter
 (see `skillgen lint` below) and shows `Lint: ok` or `Lint: N errors, M warnings` with the first
 findings. Warnings never block saving; with lint errors, `s`/`o` asks for a second key press
 (`y` saves, any other key cancels and writes nothing).
@@ -73,6 +74,52 @@ extract those only when web search is on). Registry-verified claims are never se
 
 Severity rule: an ERROR is a violation of a hard limit written in the Gentle style guide or the Pi skills spec (invalid name, description over 1024 characters, over 1000 estimated tokens) or a skill Pi cannot load; Pi itself may still load some of them with a warning. Everything else is a WARNING.
 
+After every successful write (TUI save or update, `skillgen create`, `skillgen update --yes`)
+skillgen shows: `Run /reload in your Pi session to pick it up (the skill registry refreshes on
+its own).` skillgen never writes the skill registry file itself.
+
+## Non-interactive: `skillgen create` and `skillgen update`
+
+Both run without the TUI so an agent (e.g. Pi from bash) can call them. They load the dotenv
+file and `skillgen.toml` like the TUI.
+
+```bash
+skillgen create --name my-skill --purpose "Review Rust error handling" \
+  [--stack "anyhow, thiserror"] [--level intermediate] [--language English] \
+  [--out DIR] [--overwrite] [--dry-run]
+skillgen update ~/.agents/skills/my-skill          # shows rows + diff, writes nothing
+skillgen update ~/.agents/skills/my-skill --yes    # writes the proposed changes
+```
+
+**`skillgen create`** uses the same prompt, reply parsing, lint and rendering as the TUI form.
+`--level` and `--language` default to `intermediate` and `English`; `--out` beats
+`SKILLGEN_OUT_DIR`, `skillgen.toml` and the default folder. It prints the lint findings and the
+`summary:` line (same format as `skillgen lint`), then writes `<out>/<name>/SKILL.md` and prints
+`Saved <path>` plus the /reload hint.
+
+- An existing skill is never replaced without `--overwrite` (checked before calling the LLM).
+- **Lint errors block the write** (exit 1): there is no interactive confirmation here. Use the
+  TUI if you want to save a skill with lint errors anyway. Warnings never block.
+- `--dry-run` prints the rendered SKILL.md to stdout (the lint report goes to stderr), writes
+  nothing and shows no hint; it exits 1 if lint found errors.
+- Exit codes: `0` written (or dry run ok), `1` runtime failure (LLM or config error, skill already
+  exists, lint errors), `2` usage or validation error (unknown/missing flag value, invalid name,
+  empty purpose).
+
+**`skillgen update <path> [--yes]`** takes a `SKILL.md` or a skill folder and runs the same
+pipeline as the TUI update mode (the five registries; Tavily web fallback only when
+`TAVILY_API_KEY` is set). It prints one block per claim (with its `source:` line), then the diff
+(`- ` removed, `+ ` added, two spaces unchanged).
+
+- **Without `--yes` it never writes**; the last line is `dry run: pass --yes to write`.
+- With `--yes` it writes every proposed change (the ones accepted by default in the TUI), keeps
+  the frontmatter as is (extra keys included), and prints `Updated <path>` plus the /reload hint.
+- Nothing to update: it says so, writes nothing and exits 0.
+- Exit codes: `0` ok (dry run, nothing to update, written), `1` runtime failure (LLM/config error,
+  malformed SKILL.md, write error), `2` usage error or unreadable path.
+
+Unknown subcommands or flags print the usage and exit 2.
+
 ## Check your setup: `skillgen check`
 
 ```bash
@@ -98,7 +145,8 @@ For each of `LLM_API_KEY` (required), `TAVILY_API_KEY` and `GITHUB_TOKEN` (optio
 Then the settings: whether the dotenv file was loaded, whether `skillgen.toml` was found and
 parsed (its parse error is shown as a `PROBLEM:`), and the effective `out_dir`, `model` and
 `base_url` with the source that won (`env VAR (shell)`, `env VAR (dotenv file)`, `skillgen.toml`
-or `default`). The last line is the summary with the exit code.
+or `default`; for `out_dir` the default says whether it came from `HOME`, `USERPROFILE`, or
+neither was set). The last line is the summary with the exit code.
 
 `--live` is opt-in; without it no connection is made. For every key that is set and well-formed it
 asks the service, with a short timeout, and prints `OK` or the HTTP status with a hint (401/403 =
@@ -152,7 +200,10 @@ The frontmatter is read line by line (no YAML library), so unusual YAML may be m
 ## Where skills are saved (and "export")
 
 Saving writes the final file, so exporting to Pi means saving straight into the folder Pi reads
-skills from. Set it once in `skillgen.toml` (read from the current directory):
+skills from. By default that is `~/.agents/skills` (`$HOME/.agents/skills`; `USERPROFILE` when
+`HOME` is not set; `./skills` only when neither is set). To use another folder, set it once in
+`skillgen.toml` (read from the current directory); an existing `skillgen.toml` with `out_dir`
+keeps winning over the default:
 
 ```toml
 out_dir = "/path/to/your/pi/skills"
@@ -165,7 +216,8 @@ out_dir = "/path/to/your/pi/skills"
 Unknown keys are rejected.
 
 Precedence: variables already exported in your shell > the dotenv file in the current directory >
-`skillgen.toml` > defaults (`./skills`, `gpt-4o`, `https://api.llmapi.ai`).
+`skillgen.toml` > defaults (`~/.agents/skills`, `gpt-4o`, `https://api.llmapi.ai`). For
+`skillgen create`, `--out` beats all of them.
 
 Put the secrets in a dotenv file next to where you run the program (it is git-ignored and loaded
 automatically at startup):

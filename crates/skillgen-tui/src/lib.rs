@@ -4,10 +4,40 @@ use skillgen_export::{save_text, ExportError};
 use std::path::{Path, PathBuf};
 
 pub mod check;
+pub mod cli;
 pub mod lint_cmd;
 pub mod update;
 
-pub const DEFAULT_OUT_DIR: &str = "./skills";
+/// Default output folder when neither HOME nor USERPROFILE is set.
+pub const FALLBACK_OUT_DIR: &str = "./skills";
+/// Shown (or printed) after every successful write.
+pub const RELOAD_HINT: &str = "Run /reload in your Pi session to pick it up (the skill registry refreshes on its own).";
+
+/// Where the default output folder came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefaultFrom {
+    Home,
+    UserProfile,
+    Fallback,
+}
+
+/// `<HOME>/.agents/skills` (HOME, then USERPROFILE; blank counts as unset), else `./skills`.
+pub fn default_out_dir(env: impl Fn(&str) -> Option<String>) -> (String, DefaultFrom) {
+    let non_blank = |k: &str| env(k).filter(|v| !v.trim().is_empty());
+    let skills = |base: String| Path::new(&base).join(".agents").join("skills").display().to_string();
+    if let Some(home) = non_blank("HOME") {
+        (skills(home), DefaultFrom::Home)
+    } else if let Some(profile) = non_blank("USERPROFILE") {
+        (skills(profile), DefaultFrom::UserProfile)
+    } else {
+        (FALLBACK_OUT_DIR.to_string(), DefaultFrom::Fallback)
+    }
+}
+
+/// TUI status after a successful create save.
+pub fn saved_status(path: &Path) -> String {
+    format!("Saved {}. {RELOAD_HINT}", path.display())
+}
 pub const NAME: usize = 0;
 pub const PURPOSE: usize = 1;
 pub const STACK: usize = 2;
@@ -62,9 +92,10 @@ impl FileConfig {
         }
     }
 
-    /// Output directory for both flows: `SKILLGEN_OUT_DIR` > `out_dir` in the file > `./skills`.
+    /// Output directory for both flows: `SKILLGEN_OUT_DIR` > `out_dir` in the file >
+    /// `default_out_dir` (`<HOME>/.agents/skills`). HOME/USERPROFILE come from `env` too.
     pub fn out_dir(&self, env: impl Fn(&str) -> Option<String>) -> String {
-        env("SKILLGEN_OUT_DIR").or_else(|| self.out_dir.clone()).unwrap_or_else(|| DEFAULT_OUT_DIR.to_string())
+        env("SKILLGEN_OUT_DIR").or_else(|| self.out_dir.clone()).unwrap_or_else(|| default_out_dir(env).0)
     }
 
     /// Lookup for `skillgen_llm::Config::from_lookup`: environment wins over the file.
@@ -111,8 +142,9 @@ pub struct Form {
 }
 
 impl Form {
+    /// Form with the default output folder from the real environment (see `default_out_dir`).
     pub fn new() -> Self {
-        Self::with_out_dir(DEFAULT_OUT_DIR)
+        Self::with_out_dir(&default_out_dir(|k| std::env::var(k).ok()).0)
     }
 
     pub fn with_out_dir(out_dir: &str) -> Self {
@@ -301,7 +333,7 @@ mod tests {
     use super::*;
 
     fn filled() -> Form {
-        let mut f = Form::new();
+        let mut f = Form::with_out_dir("/o/skills");
         for c in "rust-cli".chars() { f.type_char(c); }
         f.next();
         for c in " Build CLIs ".chars() { f.type_char(c); }
@@ -429,18 +461,50 @@ mod tests {
     }
 
     #[test]
-    fn out_dir_resolution_env_then_file_then_default() {
+    fn out_dir_resolution_env_then_file_then_home_default() {
         let file = FileConfig { out_dir: Some("/file".into()), ..Default::default() };
-        let env = |k: &str| (k == "SKILLGEN_OUT_DIR").then(|| "/env".to_string());
+        let env = |k: &str| match k {
+            "SKILLGEN_OUT_DIR" => Some("/env".to_string()),
+            "HOME" => Some("/h".to_string()),
+            _ => None,
+        };
         assert_eq!(file.out_dir(env), "/env");
-        assert_eq!(file.out_dir(|_| None), "/file");
-        assert_eq!(FileConfig::default().out_dir(|_| None), DEFAULT_OUT_DIR);
+        let home = |k: &str| (k == "HOME").then(|| "/h".to_string());
+        assert_eq!(file.out_dir(home), "/file");
+        assert_eq!(FileConfig::default().out_dir(home), Path::new("/h").join(".agents/skills").display().to_string());
+        assert_eq!(FileConfig::default().out_dir(|_| None), FALLBACK_OUT_DIR);
+    }
+
+    #[test]
+    fn default_out_dir_uses_home_then_userprofile_then_fallback() {
+        let both = |k: &str| match k {
+            "HOME" => Some("/h".to_string()),
+            "USERPROFILE" => Some("/u".to_string()),
+            _ => None,
+        };
+        let joined = |base: &str| Path::new(base).join(".agents/skills").display().to_string();
+        assert_eq!(default_out_dir(both), (joined("/h"), DefaultFrom::Home));
+        let profile = |k: &str| match k {
+            "HOME" => Some("  ".to_string()),
+            "USERPROFILE" => Some("/u".to_string()),
+            _ => None,
+        };
+        assert_eq!(default_out_dir(profile), (joined("/u"), DefaultFrom::UserProfile));
+        assert_eq!(default_out_dir(|_| None), (FALLBACK_OUT_DIR.to_string(), DefaultFrom::Fallback));
+        let blank = |_: &str| Some(String::new());
+        assert_eq!(default_out_dir(blank).1, DefaultFrom::Fallback);
     }
 
     #[test]
     fn out_dir_default_can_be_overridden() {
         assert_eq!(Form::with_out_dir("/x/skills").fields[OUT_DIR].value, "/x/skills");
-        assert_eq!(Form::new().fields[OUT_DIR].value, DEFAULT_OUT_DIR);
+        assert_eq!(Form::new().fields[OUT_DIR].value, default_out_dir(|k| std::env::var(k).ok()).0);
+    }
+
+    #[test]
+    fn saved_status_carries_the_reload_hint() {
+        assert_eq!(saved_status(Path::new("/o/demo/SKILL.md")), format!("Saved /o/demo/SKILL.md. {RELOAD_HINT}"));
+        assert!(RELOAD_HINT.contains("/reload") && !RELOAD_HINT.contains("skill-registry.md"));
     }
 
     #[test]
@@ -483,7 +547,7 @@ mod tests {
         let p = filled().prefs().unwrap();
         assert_eq!(p.name, "rust-cli");
         assert_eq!(p.purpose, "Build CLIs");
-        assert_eq!((p.level.as_str(), p.language.as_str(), p.out_dir.as_str()), ("intermediate", "English", "./skills"));
+        assert_eq!((p.level.as_str(), p.language.as_str(), p.out_dir.as_str()), ("intermediate", "English", "/o/skills"));
     }
 
     #[test]

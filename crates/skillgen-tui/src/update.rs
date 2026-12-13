@@ -242,7 +242,7 @@ impl UpdateFlow {
                         match save_text(&path, new_text) {
                             Err(e) => self.status = format!("Cannot write {}: {e}", path.display()),
                             Ok(()) => {
-                                self.status = format!("Updated {}", path.display());
+                                self.status = format!("Updated {}. {}", path.display(), crate::RELOAD_HINT);
                                 self.reload();
                             }
                         }
@@ -492,7 +492,7 @@ mod tests {
         assert!(diff.contains(&DiffLine::Added("Use clap 4 for args.".into())));
         assert_eq!(std::fs::read_to_string(&p).unwrap(), RAW, "nothing written before y");
         f.key(Key::Char('y'));
-        assert_eq!(f.status, format!("Updated {}", p.display()));
+        assert_eq!(f.status, format!("Updated {}. {}", p.display(), crate::RELOAD_HINT));
         let written = std::fs::read_to_string(&p).unwrap();
         assert!(written.contains("Use clap 4 for args.") && written.contains("Use react 17 for UI.") && written.contains("license: MIT"));
         assert!(matches!(f.screen, Screen::Pick { .. }));
