@@ -137,6 +137,11 @@ pub fn verify_all(claims: &[Claim], sources: &[Box<dyn Source>]) -> Vec<(Claim, 
 }
 
 #[cfg(test)]
+impl Claim {
+    fn tap_text(mut self, t: &str) -> Self { self.text = t.into(); self }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use skillgen_research::ResearchError;
@@ -228,8 +233,8 @@ mod tests {
         let out = verify_all(&claims, &sources);
         assert_eq!(out.len(), 4);
         assert!(matches!(out[0].1, Verdict::Outdated { .. }));
-        for i in 1..4 {
-            assert!(matches!(&out[i].1, Verdict::Unverified { reason } if !reason.is_empty()), "{i}: {:?}", out[i].1);
+        for (i, item) in out.iter().enumerate().skip(1) {
+            assert!(matches!(&item.1, Verdict::Unverified { reason } if !reason.is_empty()), "{i}: {:?}", item.1);
         }
         assert_eq!(out[0].0, claims[0], "claims come back in order, unmodified");
     }
@@ -253,9 +258,4 @@ mod tests {
         let Verdict::Unverified { reason } = &out[0].1 else { panic!("{:?}", out[0].1) };
         assert!(!reason.contains("no source configured") && reason.contains("web search"), "{reason}");
     }
-}
-
-#[cfg(test)]
-impl Claim {
-    fn tap_text(mut self, t: &str) -> Self { self.text = t.into(); self }
 }

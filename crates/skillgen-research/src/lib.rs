@@ -76,6 +76,11 @@ pub struct PyPi { pub base_url: String }
 pub struct GitHubReleases { pub base_url: String, pub token: Option<String> }
 pub struct EndOfLife { pub base_url: String }
 
+impl Default for CratesIo { fn default() -> Self { Self::new() } }
+impl Default for Npm { fn default() -> Self { Self::new() } }
+impl Default for PyPi { fn default() -> Self { Self::new() } }
+impl Default for EndOfLife { fn default() -> Self { Self::new() } }
+
 impl CratesIo { pub fn new() -> Self { Self { base_url: "https://crates.io".into() } } }
 impl Npm { pub fn new() -> Self { Self { base_url: "https://registry.npmjs.org".into() } } }
 impl PyPi { pub fn new() -> Self { Self { base_url: "https://pypi.org".into() } } }

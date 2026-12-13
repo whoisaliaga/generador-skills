@@ -269,7 +269,8 @@ mod tests {
             .collect();
         let claims = format!("[{}]", claims.join(","));
         let body: Vec<String> = (0..n).map(|i| format!("fact {i}")).collect();
-        let skill = Skill::new("demo", "Demo", &body.join("\n\n")).unwrap();
+        let joined = body.join("\n\n");
+        let skill = Skill::new("demo", "Demo", joined).unwrap();
         let search = counting();
         let systems = RefCell::new(vec![]);
         let items = run_update_with_web(&skill, web_ask(&claims, |_| r#"{"status":"unknown","reason":"r"}"#.into(), &systems), &[], Some(&search)).unwrap();
