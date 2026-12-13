@@ -13,13 +13,14 @@ use skillgen_tui::update::{
     entry_row, item_row, start_choice, topic_block, topics_for, topics_line, web_search_from_env,
     Effect, Key, Screen as UpdateScreen, StartChoice, Topics, UpdateFlow,
 };
+use skillgen_tui::userconfig::{self, load_env_chain};
 use skillgen_tui::{
     generate_skill, load_env_file, save_created, saved_status, CreatePreview, FileConfig, Form,
     Prefs, PreviewAction,
 };
 use skillgen_update::patch::DiffLine;
 use skillgen_update::{run_update_with_web, UpdateItem};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 enum Screen {
     Start,
@@ -473,12 +474,47 @@ fn run(terminal: &mut DefaultTerminal, file: FileConfig) -> std::io::Result<()> 
     }
 }
 
-/// `skillgen check [--live]`: snapshot the environment before loading the dotenv file so each
-/// secret's origin (shell vs dotenv file) can be reported. Prints to stdout and exits; no TUI.
+/// The user-level config directory for this machine, when one can be resolved.
+fn config_dir() -> Option<PathBuf> {
+    userconfig::user_config_dir(|k| std::env::var(k).ok())
+}
+
+/// Loads the current-directory dotenv file and then the user credentials file; an unreadable or
+/// malformed file is a runtime failure with `code`.
+fn load_env_chain_or_exit(code: i32) {
+    let dir = config_dir();
+    if let Err(e) = load_env_chain(Path::new(concat!(".", "env")), dir.as_deref()) {
+        eprintln!("error: {e}");
+        std::process::exit(code);
+    }
+}
+
+/// Settings from `./skillgen.toml` when it exists, else from `<config dir>/config.toml`.
+fn load_settings_or_exit(code: i32) -> FileConfig {
+    let dir = config_dir();
+    let choice = userconfig::choose_toml(Path::new("skillgen.toml"), dir.as_deref());
+    let path = choice
+        .path
+        .unwrap_or_else(|| PathBuf::from("skillgen.toml"));
+    match FileConfig::load(&path) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(code);
+        }
+    }
+}
+
+/// `skillgen check [--live]`: snapshot the environment before each loader so every secret's origin
+/// (shell, current-directory dotenv file or user credentials file) can be reported. Prints to
+/// stdout and exits; no TUI.
 fn run_check(live: bool, json: bool, dotenv_path: &Path) -> ! {
-    let before: std::collections::HashMap<String, String> = std::env::vars_os()
-        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-        .collect();
+    let snapshot = || {
+        std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .collect::<std::collections::HashMap<String, String>>()
+    };
+    let (shell, dir) = (snapshot(), config_dir());
     let dotenv = if !dotenv_path.exists() {
         check::Dotenv::NotFound
     } else if load_env_file(dotenv_path).is_ok() {
@@ -487,48 +523,57 @@ fn run_check(live: bool, json: bool, dotenv_path: &Path) -> ! {
         // The loader's error text may quote a line of the file, so it is not printed here.
         check::Dotenv::Failed
     };
-    let endpoints = check::Endpoints::default();
-    let (before, after) = (
-        |k: &str| before.get(k).cloned(),
-        |k: &str| std::env::var(k).ok(),
+    let after_dotenv = snapshot();
+    let credentials_path = dir.as_ref().map(|d| userconfig::credentials_path(d));
+    let credentials = match &credentials_path {
+        Some(p) if p.exists() => {
+            if userconfig::load_credentials(p).is_ok() {
+                check::CredentialsState::Loaded
+            } else {
+                check::CredentialsState::Failed
+            }
+        }
+        _ => check::CredentialsState::NotFound,
+    };
+    let all = snapshot();
+    let files = check::Files {
+        dotenv,
+        credentials,
+        credentials_mode: credentials_path.as_deref().and_then(userconfig::file_mode),
+        config_dir: dir,
+        cwd_toml: None,
+    };
+    let (shell_l, dotenv_l, all_l) = (
+        |k: &str| shell.get(k).cloned(),
+        |k: &str| after_dotenv.get(k).cloned(),
+        |k: &str| all.get(k).cloned(),
     );
-    let (config, live) = (Path::new("skillgen.toml"), live.then_some(&endpoints));
+    let env = check::Env {
+        shell: &shell_l,
+        dotenv: &dotenv_l,
+        all: &all_l,
+    };
+    let endpoints = check::Endpoints::default();
+    let live = live.then_some(&endpoints);
     let code = if json {
         check::run_json(
-            &before,
-            &after,
-            dotenv,
-            config,
+            &env,
+            files,
             live,
             &mut std::io::stdout().lock(),
             &mut std::io::stderr().lock(),
         )
     } else {
-        check::run(
-            &before,
-            &after,
-            dotenv,
-            config,
-            live,
-            &mut std::io::stdout().lock(),
-        )
+        check::run(&env, files, live, &mut std::io::stdout().lock())
     };
     std::process::exit(code)
 }
 
-/// Dotenv file and `skillgen.toml` for `create`/`update`; a broken one is a runtime failure (1).
+/// Dotenv file, user credentials file and settings for `create`/`update`/`suggest`; a broken file
+/// is a runtime failure (1).
 fn load_cli_config() -> FileConfig {
-    if let Err(e) = load_env_file(Path::new(concat!(".", "env"))) {
-        eprintln!("error: {e}");
-        std::process::exit(1);
-    }
-    match FileConfig::load(Path::new("skillgen.toml")) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("error: {e}");
-            std::process::exit(1);
-        }
-    }
+    load_env_chain_or_exit(1);
+    load_settings_or_exit(1)
 }
 
 fn main() -> std::io::Result<()> {
@@ -585,6 +630,10 @@ fn main() -> std::io::Result<()> {
         Ok((check::Cmd::Check { live }, json)) => {
             run_check(live, json, Path::new(concat!(".", "env")))
         }
+        Ok((check::Cmd::Init { force }, json)) => {
+            let code = userconfig::run_init(force, json, |k| std::env::var(k).ok(), out, err);
+            std::process::exit(code)
+        }
         // Lint reads only the given file: no dotenv file, no config, no network.
         Ok((check::Cmd::Lint { path }, json)) => {
             let path = Path::new(&path);
@@ -598,17 +647,11 @@ fn main() -> std::io::Result<()> {
         Ok((check::Cmd::Tui, _)) => {}
     }
     drop((out_lock, err_lock));
-    if let Err(e) = load_env_file(std::path::Path::new(concat!(".", "env"))) {
+    if let Err(e) = load_env_chain(Path::new(concat!(".", "env")), config_dir().as_deref()) {
         eprintln!("{e}");
         std::process::exit(2);
     }
-    let file = match FileConfig::load(std::path::Path::new("skillgen.toml")) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("{e}");
-            std::process::exit(2);
-        }
-    };
+    let file = load_settings_or_exit(2);
     let mut terminal = ratatui::init();
     let result = run(&mut terminal, file);
     ratatui::restore();

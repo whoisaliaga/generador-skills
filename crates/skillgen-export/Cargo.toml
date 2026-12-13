@@ -2,6 +2,12 @@
 name = "skillgen-export"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+description = "Listing, reading and atomically writing skills for skillgen."
 
 [dependencies]
 skillgen-core = { path = "../skillgen-core" }

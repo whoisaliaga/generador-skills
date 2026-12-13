@@ -9,7 +9,6 @@ version = "0.1.0"
 rust-version = "1.82"
 license = "Apache-2.0"
 repository = "https://github.com/whoisaliaga/generador-skills"
-homepage = "https://github.com/whoisaliaga/generador-skills"
 authors = ["whoisaliaga"]
 
 # Smaller, faster release binaries for the downloads.

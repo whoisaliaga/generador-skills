@@ -3,15 +3,16 @@
 //! Nothing in this module stores a secret value in a struct, so `Debug` output is safe too.
 //! Live checks read the key from the lookup only to build the `Authorization` header.
 use crate::cli::{parse_create, parse_suggest, parse_update, CreateArgs};
+use crate::userconfig::{choose_toml, TomlChoice};
 use crate::{default_out_dir, DefaultFrom, FileConfig};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const KEYS: [&str; 3] = ["LLM_API_KEY", "TAVILY_API_KEY", "GITHUB_TOKEN"];
 pub const DEFAULT_TAVILY_URL: &str = "https://api.tavily.com";
 pub const DEFAULT_GITHUB_URL: &str = "https://api.github.com";
 pub const LIVE_TIMEOUT: Duration = Duration::from_secs(8);
-pub const USAGE: &str = "usage:\n  skillgen                 start the interactive TUI\n  skillgen check           diagnose secrets and settings (never prints secret values)\n  skillgen check --live    also ask each service whether it accepts the key (spends 1 Tavily credit)\n  skillgen lint <path>     lint a SKILL.md or skill folder (exit 0 ok/warnings, 1 errors, 2 usage/unreadable)\n  skillgen create --name <n> --purpose <text> [--stack <s>] [--level <l>] [--language <lang>]\n                  [--out <dir>] [--overwrite] [--dry-run]\n                           generate a skill without the TUI; never writes when lint finds errors\n                           (exit 0 written/dry run ok, 1 runtime failure, 2 usage/validation)\n  skillgen update <path> [--yes]\n                           check a SKILL.md or skill folder against the registries and show the diff;\n                           writes only with --yes (exit 0 ok, 1 runtime failure, 2 usage/unreadable)\n  skillgen suggest <path>  report up to 5 topics the market covers and the skill does not, each with a\n                           search-result URL (needs TAVILY_API_KEY); never edits the skill\n                           (exit 0 ok, 1 runtime failure, 2 usage/unreadable)\n  --json                   with create, update, suggest, lint or check (before or after its arguments):\n                           print exactly one JSON object (schema skillgen/1) on stdout, human text on\n                           stderr; exit codes do not change";
+pub const USAGE: &str = "usage:\n  skillgen                 start the interactive TUI\n  skillgen check           diagnose secrets and settings (never prints secret values)\n  skillgen check --live    also ask each service whether it accepts the key (spends 1 Tavily credit)\n  skillgen lint <path>     lint a SKILL.md or skill folder (exit 0 ok/warnings, 1 errors, 2 usage/unreadable)\n  skillgen create --name <n> --purpose <text> [--stack <s>] [--level <l>] [--language <lang>]\n                  [--out <dir>] [--overwrite] [--dry-run]\n                           generate a skill without the TUI; never writes when lint finds errors\n                           (exit 0 written/dry run ok, 1 runtime failure, 2 usage/validation)\n  skillgen update <path> [--yes]\n                           check a SKILL.md or skill folder against the registries and show the diff;\n                           writes only with --yes (exit 0 ok, 1 runtime failure, 2 usage/unreadable)\n  skillgen suggest <path>  report up to 5 topics the market covers and the skill does not, each with a\n                           search-result URL (needs TAVILY_API_KEY); never edits the skill\n                           (exit 0 ok, 1 runtime failure, 2 usage/unreadable)\n  skillgen init [--force]\n                           create the user config directory with a commented config.toml and a\n                           private credentials file; existing files are kept unless --force\n                           (exit 0 ok, 1 I/O failure or no config dir, 2 usage)\n  --json                   with create, update, suggest, lint, check or init (before or after its\n                           arguments): print exactly one JSON object (schema skillgen/1) on\n                           stdout, human text on stderr; exit codes do not change";
 pub const TAVILY_NOTICE: &str =
     "Note: the Tavily live check runs one real search and spends 1 Tavily credit.";
 
@@ -24,6 +25,7 @@ pub enum Cmd {
     Create(CreateArgs),
     Update { path: String, yes: bool },
     Suggest { path: String },
+    Init { force: bool },
 }
 
 /// `Err` carries the usage text; the caller prints it and exits with 2.
@@ -47,6 +49,8 @@ pub fn parse_args(args: &[String]) -> Result<Cmd, &'static str> {
         ["suggest", rest @ ..] => parse_suggest(rest)
             .map(|path| Cmd::Suggest { path })
             .ok_or(USAGE),
+        ["init"] => Ok(Cmd::Init { force: false }),
+        ["init", "--force"] => Ok(Cmd::Init { force: true }),
         _ => Err(USAGE),
     }
 }
@@ -71,7 +75,67 @@ pub fn parse_invocation(args: &[String]) -> Result<(Cmd, bool), &'static str> {
 pub enum Origin {
     Shell,
     DotenvFile,
+    Credentials,
     Unset,
+}
+
+impl Origin {
+    /// Text label used by the report (`set, from ...`).
+    pub fn label(self) -> &'static str {
+        match self {
+            Origin::Shell => "shell",
+            Origin::DotenvFile => "dotenv file",
+            Origin::Credentials => "user credentials file",
+            Origin::Unset => "unset",
+        }
+    }
+
+    /// `--json` value of `secrets[].origin`.
+    pub fn json(self) -> &'static str {
+        match self {
+            Origin::Shell => "shell",
+            Origin::DotenvFile => "dotenv",
+            Origin::Credentials => "credentials",
+            Origin::Unset => "none",
+        }
+    }
+}
+
+/// The environment at the three lookup stages: the shell, after the current-directory dotenv file
+/// was loaded, and after the user credentials file was loaded too.
+#[derive(Clone, Copy)]
+pub struct Env<'a> {
+    pub shell: &'a dyn Fn(&str) -> Option<String>,
+    pub dotenv: &'a dyn Fn(&str) -> Option<String>,
+    pub all: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl<'a> Env<'a> {
+    /// Two-stage helper (no user credentials file): keys that only `after` has count as the
+    /// current-directory dotenv file.
+    pub fn two(
+        before: &'a dyn Fn(&str) -> Option<String>,
+        after: &'a dyn Fn(&str) -> Option<String>,
+    ) -> Self {
+        Self {
+            shell: before,
+            dotenv: after,
+            all: after,
+        }
+    }
+}
+
+/// Which stage supplied a variable: shell > current-directory dotenv file > user credentials.
+/// A blank value that only the user credentials file supplies means "not filled in yet", so it
+/// counts as unset (the `init` template leaves `LLM_API_KEY=` empty).
+pub fn origin_env(name: &str, env: &Env) -> Origin {
+    match ((env.shell)(name), (env.all)(name)) {
+        (_, None) => Origin::Unset,
+        (Some(_), Some(_)) => Origin::Shell,
+        (None, Some(_)) if (env.dotenv)(name).is_some() => Origin::DotenvFile,
+        (None, Some(v)) if v.trim().is_empty() => Origin::Unset,
+        (None, Some(_)) => Origin::Credentials,
+    }
 }
 
 /// `before` is the environment snapshot taken before the dotenv file was loaded, `after` the current one.
@@ -145,17 +209,19 @@ pub struct KeyStatus {
     pub problems: Vec<Problem>,
 }
 
-pub fn key_status(
-    name: &'static str,
-    before: &dyn Fn(&str) -> Option<String>,
-    after: &dyn Fn(&str) -> Option<String>,
-) -> KeyStatus {
-    let value = after(name);
+pub fn key_status(name: &'static str, env: &Env) -> KeyStatus {
+    let origin = origin_env(name, env);
+    // An unset key has no value, whatever a blank line in a file may have left behind.
+    let value = if origin == Origin::Unset {
+        None
+    } else {
+        (env.all)(name)
+    };
     let prefix = (name == "TAVILY_API_KEY").then_some("tvly-");
     KeyStatus {
         name,
         required: name == "LLM_API_KEY",
-        origin: origin(name, before, after),
+        origin,
         len: value.as_deref().map_or(0, |v| v.chars().count()),
         prefix_ok: prefix
             .zip(value.as_deref())
@@ -165,12 +231,34 @@ pub fn key_status(
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Dotenv {
+    #[default]
     NotFound,
     Loaded,
     /// Details are not kept: a parse error can quote the offending line, which may hold a secret.
     Failed,
+}
+
+/// State of `<config dir>/credentials`; details are never kept (see [`Dotenv::Failed`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CredentialsState {
+    #[default]
+    NotFound,
+    Loaded,
+    Failed,
+}
+
+/// What the caller found on disk before building the report. Every path is injectable.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Files {
+    pub dotenv: Dotenv,
+    pub credentials: CredentialsState,
+    /// Permission bits of the credentials file (Unix only; `None` when missing or not applicable).
+    pub credentials_mode: Option<u32>,
+    pub config_dir: Option<PathBuf>,
+    /// Current-directory settings file; `None` means `skillgen.toml` in the working directory.
+    pub cwd_toml: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,30 +286,28 @@ pub struct Setting {
     pub source: String,
 }
 
-/// Effective out_dir, model and base_url with the source that won (env > skillgen.toml > default).
-pub fn settings(
-    file: &FileConfig,
-    before: &dyn Fn(&str) -> Option<String>,
-    after: &dyn Fn(&str) -> Option<String>,
-) -> Vec<Setting> {
-    let source = |var: &str, in_file: bool| match origin(var, before, after) {
+/// Effective out_dir, model and base_url with the source that won (env > toml > default).
+/// `toml_label` names the file that supplied the values.
+pub fn settings(file: &FileConfig, env: &Env, toml_label: &str) -> Vec<Setting> {
+    let source = |var: &str, in_file: bool| match origin_env(var, env) {
         Origin::Shell => format!("env {var} (shell)"),
         Origin::DotenvFile => format!("env {var} (dotenv file)"),
-        Origin::Unset if in_file => "skillgen.toml".to_string(),
+        Origin::Credentials => format!("env {var} (user credentials file)"),
+        Origin::Unset if in_file => toml_label.to_string(),
         Origin::Unset => "default".to_string(),
     };
     let lookup = |var: &str, default: &str| {
-        file.lookup(var, after)
+        file.lookup(var, env.all)
             .unwrap_or_else(|| default.to_string())
     };
     let out_source = match source("SKILLGEN_OUT_DIR", file.out_dir.is_some()) {
         s if s != "default" => s,
-        _ => out_dir_default_label(default_out_dir(after).1).to_string(),
+        _ => out_dir_default_label(default_out_dir(env.all).1).to_string(),
     };
     vec![
         Setting {
             name: "out_dir",
-            value: file.out_dir(after),
+            value: file.out_dir(env.all),
             source: out_source,
         },
         Setting {
@@ -285,23 +371,34 @@ impl Default for Endpoints {
 pub struct Report {
     pub keys: Vec<KeyStatus>,
     pub dotenv: Dotenv,
+    pub credentials: CredentialsState,
+    pub credentials_mode: Option<u32>,
+    pub config_dir: Option<PathBuf>,
     pub config: ConfigState,
+    pub toml: TomlChoice,
     pub settings: Vec<Setting>,
     pub live: Option<Vec<LiveResult>>,
 }
 
-pub fn build_report(
-    before: &dyn Fn(&str) -> Option<String>,
-    after: &dyn Fn(&str) -> Option<String>,
-    dotenv: Dotenv,
-    config_path: &Path,
-) -> Report {
-    let (file, config) = load_config(config_path);
+pub fn build_report(env: &Env, files: Files) -> Report {
+    let cwd_toml = files
+        .cwd_toml
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("skillgen.toml"));
+    let toml = choose_toml(&cwd_toml, files.config_dir.as_deref());
+    let (file, config) = match &toml.path {
+        Some(p) => load_config(p),
+        None => (FileConfig::default(), ConfigState::NotFound),
+    };
     Report {
-        keys: KEYS.iter().map(|k| key_status(k, before, after)).collect(),
-        dotenv,
+        keys: KEYS.iter().map(|k| key_status(k, env)).collect(),
+        dotenv: files.dotenv,
+        credentials: files.credentials,
+        credentials_mode: files.credentials_mode,
+        config_dir: files.config_dir,
         config,
-        settings: settings(&file, before, after),
+        settings: settings(&file, env, toml.source.label()),
+        toml,
         live: None,
     }
 }
@@ -386,8 +483,35 @@ pub fn problem_count(report: &Report) -> usize {
         .filter(|l| matches!(l.outcome, Live::Status(_) | Live::Unreachable))
         .count();
     keys + usize::from(report.dotenv == Dotenv::Failed)
+        + usize::from(report.credentials == CredentialsState::Failed)
+        + usize::from(
+            report
+                .credentials_mode
+                .is_some_and(crate::userconfig::permissions_too_open),
+        )
         + usize::from(matches!(report.config, ConfigState::Invalid(_)))
         + live
+}
+
+/// One line for the user credentials file, without its contents (which may be sensitive).
+fn credentials_line(report: &Report) -> String {
+    match (&report.config_dir, report.credentials) {
+        (None, _) => "not used (no config dir)".to_string(),
+        (Some(dir), state) => {
+            let path = crate::userconfig::credentials_path(dir);
+            match state {
+                CredentialsState::NotFound => format!(
+                    "not found at {} (optional; `skillgen init` creates it)",
+                    path.display()
+                ),
+                CredentialsState::Loaded => format!("loaded from {}", path.display()),
+                CredentialsState::Failed => format!(
+                    "PROBLEM: {} could not be loaded (malformed line or unreadable; details hidden because the line may be sensitive)",
+                    path.display()
+                ),
+            }
+        }
+    }
 }
 
 pub fn exit_code(report: &Report) -> i32 {
@@ -416,17 +540,17 @@ pub fn render(report: &Report) -> String {
                 let _ = writeln!(o, "  status: unset\n  info: not set (optional)");
             }
             origin => {
-                let from = if origin == Origin::Shell {
-                    "shell"
-                } else {
-                    "dotenv file"
-                };
                 let unit = if k.len == 1 {
                     "character"
                 } else {
                     "characters"
                 };
-                let _ = writeln!(o, "  status: set, from {from}\n  length: {} {unit}", k.len);
+                let _ = writeln!(
+                    o,
+                    "  status: set, from {}\n  length: {} {unit}",
+                    origin.label(),
+                    k.len
+                );
                 if let Some(ok) = k.prefix_ok {
                     let _ = writeln!(
                         o,
@@ -448,15 +572,43 @@ pub fn render(report: &Report) -> String {
         }
     }
     let _ = writeln!(o, "\nSettings");
+    let _ = writeln!(
+        o,
+        "config dir: {}",
+        match &report.config_dir {
+            Some(d) => d.display().to_string(),
+            None => "none (set SKILLGEN_CONFIG_DIR, or HOME/APPDATA; `skillgen init` needs one)"
+                .to_string(),
+        }
+    );
+    let _ = writeln!(o, "credentials file: {}", credentials_line(report));
+    if let (Some(dir), Some(mode)) = (&report.config_dir, report.credentials_mode) {
+        if crate::userconfig::permissions_too_open(mode) {
+            let _ = writeln!(
+                o,
+                "  PROBLEM: readable by group or others; fix: chmod 600 {}",
+                crate::userconfig::credentials_path(dir).display()
+            );
+        }
+    }
     let _ = writeln!(o, "dotenv file: {}", match report.dotenv {
         Dotenv::NotFound => "not found in the current directory",
         Dotenv::Loaded => "loaded from the current directory",
         Dotenv::Failed => "PROBLEM: dotenv file could not be loaded (malformed line or unreadable; details hidden because they may contain secrets)",
     });
+    let label = report.toml.source.label();
     let _ = match &report.config {
-        ConfigState::NotFound => writeln!(o, "skillgen.toml: not found (using env and defaults)"),
-        ConfigState::Parsed => writeln!(o, "skillgen.toml: found and parsed"),
-        ConfigState::Invalid(e) => writeln!(o, "skillgen.toml: PROBLEM: {e} (ignored below)"),
+        ConfigState::NotFound => {
+            writeln!(
+                o,
+                "skillgen.toml: not found and user config.toml: not found (using env and defaults)"
+            )
+        }
+        ConfigState::Parsed => match &report.toml.path {
+            Some(p) => writeln!(o, "{label}: found and parsed ({})", p.display()),
+            None => writeln!(o, "{label}: found and parsed"),
+        },
+        ConfigState::Invalid(e) => writeln!(o, "{label}: PROBLEM: {e} (ignored below)"),
     };
     for s in &report.settings {
         let _ = writeln!(o, "{}: {} (source: {})", s.name, s.value, s.source);
@@ -482,35 +634,26 @@ pub fn render(report: &Report) -> String {
 }
 
 /// Whole command: build, optionally run live checks (notice first), print, return the exit code.
-pub fn run(
-    before: &dyn Fn(&str) -> Option<String>,
-    after: &dyn Fn(&str) -> Option<String>,
-    dotenv: Dotenv,
-    config_path: &Path,
-    live: Option<&Endpoints>,
-    out: &mut dyn std::io::Write,
-) -> i32 {
-    let report = build_with_live(before, after, dotenv, config_path, live, out);
+pub fn run(env: &Env, files: Files, live: Option<&Endpoints>, out: &mut dyn std::io::Write) -> i32 {
+    let report = build_with_live(env, files, live, out);
     let _ = writeln!(out, "{}", render(&report));
     exit_code(&report)
 }
 
 /// The report, with live results when `live` is given (the Tavily credit notice first, on `notice`).
 fn build_with_live(
-    before: &dyn Fn(&str) -> Option<String>,
-    after: &dyn Fn(&str) -> Option<String>,
-    dotenv: Dotenv,
-    config_path: &Path,
+    env: &Env,
+    files: Files,
     live: Option<&Endpoints>,
     notice: &mut dyn std::io::Write,
 ) -> Report {
-    let mut report = build_report(before, after, dotenv, config_path);
+    let mut report = build_report(env, files);
     if let Some(endpoints) = live {
         if tavily_will_run(&report) {
             let _ = writeln!(notice, "{TAVILY_NOTICE}\n");
             let _ = notice.flush();
         }
-        report.live = Some(run_live(&report, after, endpoints));
+        report.live = Some(run_live(&report, env.all, endpoints));
     }
     report
 }
@@ -561,6 +704,10 @@ pub struct SettingJson {
 pub struct SettingsJson {
     pub dotenv_loaded: bool,
     pub toml_status: String,
+    /// User config directory, `null` when it cannot be resolved.
+    pub config_dir: Option<String>,
+    /// Which settings file won: `cwd` (`./skillgen.toml`), `user` (config dir) or `none`.
+    pub toml_source: String,
     pub out_dir: SettingJson,
     pub model: SettingJson,
     pub base_url: SettingJson,
@@ -589,11 +736,7 @@ pub fn to_json(report: &Report) -> CheckJson {
                 } else {
                     "set"
                 },
-                origin: match k.origin {
-                    Origin::Shell => "shell",
-                    Origin::DotenvFile => "dotenv",
-                    Origin::Unset => "none",
-                },
+                origin: k.origin.json(),
                 length: k.len,
                 format_ok: k.problems.is_empty() && k.prefix_ok != Some(false),
                 problems,
@@ -609,6 +752,8 @@ pub fn to_json(report: &Report) -> CheckJson {
     };
     let settings = SettingsJson {
         dotenv_loaded: report.dotenv == Dotenv::Loaded,
+        config_dir: report.config_dir.as_ref().map(|d| d.display().to_string()),
+        toml_source: report.toml.source.json().to_string(),
         toml_status: match &report.config {
             ConfigState::NotFound => "not_found".into(),
             ConfigState::Parsed => "parsed".into(),
@@ -640,15 +785,13 @@ pub fn to_json(report: &Report) -> CheckJson {
 /// `skillgen check [--live] --json`: same report and exit code as [`run`]; one JSON object on
 /// `out`, the Tavily credit notice on `err`. Never contains a secret value.
 pub fn run_json(
-    before: &dyn Fn(&str) -> Option<String>,
-    after: &dyn Fn(&str) -> Option<String>,
-    dotenv: Dotenv,
-    config_path: &Path,
+    env: &Env,
+    files: Files,
     live: Option<&Endpoints>,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> i32 {
-    let report = build_with_live(before, after, dotenv, config_path, live, err);
+    let report = build_with_live(env, files, live, err);
     crate::json::emit(out, "check", &to_json(&report));
     exit_code(&report)
 }
@@ -656,6 +799,7 @@ pub fn run_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::userconfig::TomlSource;
     use std::collections::HashMap;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -674,16 +818,17 @@ mod tests {
         move |k| m.get(k).cloned()
     }
 
-    fn no_config() -> std::path::PathBuf {
-        std::env::temp_dir()
-            .join("skillgen-check-no-such-dir")
-            .join("skillgen.toml")
-    }
-
     fn report_for(before: &[(&str, &str)], after: &[(&str, &str)]) -> Report {
         let (b, a) = (env(before), env(after));
-        let r = build_report(&look(&b), &look(&a), Dotenv::Loaded, &no_config());
-        r
+        let (shell, all) = (look(&b), look(&a));
+        let env = Env::two(&shell, &all);
+        build_report(
+            &env,
+            Files {
+                dotenv: Dotenv::Loaded,
+                ..Default::default()
+            },
+        )
     }
 
     fn assert_masked(text: &str, secrets: &[&str]) {
@@ -1047,14 +1192,26 @@ mod tests {
             env(&[("LLM_API_KEY", SECRET)]),
             env(&[("LLM_API_KEY", SECRET)]),
         );
-        let r = build_report(&look(&b), &look(&a), Dotenv::Failed, &no_config());
+        let r = build_report(
+            &Env::two(&look(&b), &look(&a)),
+            Files {
+                dotenv: Dotenv::Failed,
+                ..Default::default()
+            },
+        );
         assert_eq!(exit_code(&r), 1);
         assert!(
             render(&r).contains("PROBLEM: dotenv file could not be loaded"),
             "{}",
             render(&r)
         );
-        let r = build_report(&look(&b), &look(&a), Dotenv::NotFound, &no_config());
+        let r = build_report(
+            &Env::two(&look(&b), &look(&a)),
+            Files {
+                dotenv: Dotenv::NotFound,
+                ..Default::default()
+            },
+        );
         assert!(render(&r).contains("dotenv file: not found"));
     }
 
@@ -1073,7 +1230,11 @@ mod tests {
             ("LLM_API_MODEL", "shell-model"),
             ("SKILLGEN_OUT_DIR", "/dotenv/out"),
         ]);
-        let s = settings(&file, &look(&before), &look(&after));
+        let s = settings(
+            &file,
+            &Env::two(&look(&before), &look(&after)),
+            "skillgen.toml",
+        );
         assert_eq!(
             s[0],
             Setting {
@@ -1100,7 +1261,11 @@ mod tests {
         );
 
         let none = env(&[]);
-        let s = settings(&file, &look(&none), &look(&none));
+        let s = settings(
+            &file,
+            &Env::two(&look(&none), &look(&none)),
+            "skillgen.toml",
+        );
         assert_eq!(
             (s[0].value.as_str(), s[0].source.as_str()),
             ("/toml/out", "skillgen.toml")
@@ -1109,7 +1274,11 @@ mod tests {
             (s[1].value.as_str(), s[1].source.as_str()),
             ("toml-model", "skillgen.toml")
         );
-        let s = settings(&FileConfig::default(), &look(&none), &look(&none));
+        let s = settings(
+            &FileConfig::default(),
+            &Env::two(&look(&none), &look(&none)),
+            "skillgen.toml",
+        );
         assert_eq!(
             (s[0].value.as_str(), s[1].value.as_str()),
             ("./skills", "gpt-4o")
@@ -1117,17 +1286,29 @@ mod tests {
         assert_eq!(s[0].source, "default (HOME and USERPROFILE unset)");
         assert!(s[1..].iter().all(|x| x.source == "default"));
         let home = env(&[("HOME", "/h")]);
-        let s = settings(&FileConfig::default(), &look(&home), &look(&home));
+        let s = settings(
+            &FileConfig::default(),
+            &Env::two(&look(&home), &look(&home)),
+            "skillgen.toml",
+        );
         assert_eq!(
             s[0].value,
             Path::new("/h").join(".agents/skills").display().to_string()
         );
         assert_eq!(s[0].source, "default (HOME/.agents/skills)");
         let profile = env(&[("USERPROFILE", "/u")]);
-        let s = settings(&FileConfig::default(), &look(&profile), &look(&profile));
+        let s = settings(
+            &FileConfig::default(),
+            &Env::two(&look(&profile), &look(&profile)),
+            "skillgen.toml",
+        );
         assert_eq!(s[0].source, "default (USERPROFILE/.agents/skills)");
         // An existing skillgen.toml out_dir keeps winning over the new default.
-        let s = settings(&file, &look(&home), &look(&home));
+        let s = settings(
+            &file,
+            &Env::two(&look(&home), &look(&home)),
+            "skillgen.toml",
+        );
         assert_eq!(
             (s[0].value.as_str(), s[0].source.as_str()),
             ("/toml/out", "skillgen.toml")
@@ -1162,7 +1343,14 @@ mod tests {
         );
 
         let a = env(&[("LLM_API_KEY", SECRET)]);
-        let r = build_report(&look(&a), &look(&a), Dotenv::NotFound, &p);
+        let r = build_report(
+            &Env::two(&look(&a), &look(&a)),
+            Files {
+                dotenv: Dotenv::NotFound,
+                cwd_toml: Some(p.clone()),
+                ..Default::default()
+            },
+        );
         assert_eq!(exit_code(&r), 1);
         let text = render(&r);
         assert!(
@@ -1170,7 +1358,14 @@ mod tests {
             "{text}"
         );
         std::fs::write(&p, "base_url = \"http://toml\"\n").unwrap();
-        let text = render(&build_report(&look(&a), &look(&a), Dotenv::NotFound, &p));
+        let text = render(&build_report(
+            &Env::two(&look(&a), &look(&a)),
+            Files {
+                dotenv: Dotenv::NotFound,
+                cwd_toml: Some(p.clone()),
+                ..Default::default()
+            },
+        ));
         assert!(text.contains("skillgen.toml: found and parsed"), "{text}");
         assert!(
             text.contains("base_url: http://toml (source: skillgen.toml)"),
@@ -1192,10 +1387,11 @@ mod tests {
         ]);
         let mut out = Vec::new();
         let code = run(
-            &look(&a),
-            &look(&a),
-            Dotenv::Loaded,
-            &no_config(),
+            &Env::two(&look(&a), &look(&a)),
+            Files {
+                dotenv: Dotenv::Loaded,
+                ..Default::default()
+            },
             Some(&eps(&llm, &tav, &gh)),
             &mut out,
         );
@@ -1247,7 +1443,13 @@ mod tests {
             let (llm, hl) = mock(status, 1);
             let (tav, ht) = mock(status, 1);
             let a = env(&[("LLM_API_KEY", SECRET), ("TAVILY_API_KEY", TAVILY)]);
-            let r = build_report(&look(&a), &look(&a), Dotenv::Loaded, &no_config());
+            let r = build_report(
+                &Env::two(&look(&a), &look(&a)),
+                Files {
+                    dotenv: Dotenv::Loaded,
+                    ..Default::default()
+                },
+            );
             let live = run_live(&r, &look(&a), &eps(&llm, &tav, &closed_port()));
             hl.join().unwrap();
             ht.join().unwrap();
@@ -1297,10 +1499,11 @@ mod tests {
         ]);
         let mut out = Vec::new();
         let code = run(
-            &look(&a),
-            &look(&a),
-            Dotenv::Loaded,
-            &no_config(),
+            &Env::two(&look(&a), &look(&a)),
+            Files {
+                dotenv: Dotenv::Loaded,
+                ..Default::default()
+            },
             Some(&eps(&closed_port(), &closed_port(), &closed_port())),
             &mut out,
         );
@@ -1428,10 +1631,11 @@ mod tests {
         let (b, a) = (env(before), env(after));
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = run_json(
-            &look(&b),
-            &look(&a),
-            Dotenv::Loaded,
-            &no_config(),
+            &Env::two(&look(&b), &look(&a)),
+            Files {
+                dotenv: Dotenv::Loaded,
+                ..Default::default()
+            },
             live,
             &mut out,
             &mut err,
@@ -1501,6 +1705,8 @@ mod tests {
             sorted(&[
                 "dotenv_loaded",
                 "toml_status",
+                "config_dir",
+                "toml_source",
                 "out_dir",
                 "model",
                 "base_url"
@@ -1510,6 +1716,8 @@ mod tests {
             (st["dotenv_loaded"].as_bool(), st["toml_status"].as_str()),
             (Some(true), Some("not_found"))
         );
+        assert_eq!(st["toml_source"], "none");
+        assert_eq!(st["config_dir"], Value::Null);
         assert_eq!(keys_of(&st["model"]), sorted(&["value", "source"]));
         assert_eq!(
             (
@@ -1600,10 +1808,11 @@ mod tests {
         assert_eq!(v["problems"], 3);
         // Text mode for the same inputs is unchanged.
         let text = render(&build_report(
-            &look(&env(&a)),
-            &look(&env(&a)),
-            Dotenv::Loaded,
-            &no_config(),
+            &Env::two(&look(&env(&a)), &look(&env(&a))),
+            Files {
+                dotenv: Dotenv::Loaded,
+                ..Default::default()
+            },
         ));
         assert!(
             text.starts_with("skillgen check (secret values are never printed)")
@@ -1625,10 +1834,11 @@ mod tests {
         ]);
         let mut out = Vec::new();
         let code = run(
-            &look(&a),
-            &look(&a),
-            Dotenv::Loaded,
-            &no_config(),
+            &Env::two(&look(&a), &look(&a)),
+            Files {
+                dotenv: Dotenv::Loaded,
+                ..Default::default()
+            },
             None,
             &mut out,
         );
@@ -1648,5 +1858,302 @@ mod tests {
             "should hint how to run live checks:\n{text}"
         );
         assert_masked(&text, &[SECRET, TAVILY]);
+    }
+
+    // ---- user-level config (S14) ----
+
+    #[test]
+    fn args_select_init_with_optional_force() {
+        assert_eq!(parse_args(&args(&["init"])), Ok(Cmd::Init { force: false }));
+        assert_eq!(
+            parse_args(&args(&["init", "--force"])),
+            Ok(Cmd::Init { force: true })
+        );
+        for bad in [
+            &["init", "--force", "--force"][..],
+            &["init", "x"],
+            &["init", "--forc"],
+            &["--force"],
+        ] {
+            assert_eq!(parse_args(&args(bad)), Err(USAGE), "{bad:?}");
+        }
+        for needle in ["skillgen init", "--force"] {
+            assert!(USAGE.contains(needle), "usage lacks {needle}");
+        }
+        assert_eq!(
+            sargs(&["init", "--json"]),
+            Ok((Cmd::Init { force: false }, true))
+        );
+        assert_eq!(
+            sargs(&["--json", "init", "--force"]),
+            Ok((Cmd::Init { force: true }, true))
+        );
+        assert_eq!(
+            sargs(&["init", "--force", "--json"]),
+            Ok((Cmd::Init { force: true }, true))
+        );
+        // The other subcommands keep parsing as before.
+        assert_eq!(
+            parse_args(&args(&["check"])),
+            Ok(Cmd::Check { live: false })
+        );
+    }
+
+    #[test]
+    fn credentials_file_is_reported_as_its_own_origin() {
+        let shell = env(&[("LLM_API_KEY", SECRET)]);
+        let dotenv = env(&[
+            ("LLM_API_KEY", SECRET),
+            ("GITHUB_TOKEN", "ghp_super-secret-123"),
+        ]);
+        let all = env(&[
+            ("LLM_API_KEY", SECRET),
+            ("GITHUB_TOKEN", "ghp_super-secret-123"),
+            ("TAVILY_API_KEY", TAVILY),
+        ]);
+        let (sh, dot, al) = (look(&shell), look(&dotenv), look(&all));
+        let env = Env {
+            shell: &sh,
+            dotenv: &dot,
+            all: &al,
+        };
+        let r = build_report(
+            &env,
+            Files {
+                dotenv: Dotenv::Loaded,
+                credentials: CredentialsState::Loaded,
+                ..Default::default()
+            },
+        );
+        assert_eq!(r.keys[0].origin, Origin::Shell);
+        assert_eq!(r.keys[2].origin, Origin::DotenvFile);
+        assert_eq!(r.keys[1].origin, Origin::Credentials);
+        let text = render(&r);
+        assert!(text.contains("status: set, from shell"), "{text}");
+        assert!(text.contains("status: set, from dotenv file"), "{text}");
+        assert!(
+            text.contains("status: set, from user credentials file"),
+            "{text}"
+        );
+        assert_masked(&text, &[SECRET, TAVILY, "ghp_super-secret-123"]);
+        assert_masked(&format!("{r:?}"), &[SECRET, TAVILY]);
+
+        let v = serde_json::to_value(to_json(&r)).unwrap();
+        assert_eq!(v["secrets"][0]["origin"], "shell");
+        assert_eq!(v["secrets"][2]["origin"], "dotenv");
+        assert_eq!(v["secrets"][1]["origin"], "credentials");
+        assert_eq!(v["secrets"][1]["status"], "set");
+        assert_eq!(v["secrets"][1]["length"], TAVILY.chars().count());
+        assert_eq!(v["secrets"][2]["status"], "set");
+        assert_masked(&v.to_string(), &[SECRET, TAVILY]);
+    }
+
+    #[test]
+    fn check_reports_the_config_dir_and_which_toml_was_used() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = d.path().join("cfg");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::write(
+            crate::userconfig::config_path(&cfg),
+            "model = \"user-model\"\n",
+        )
+        .unwrap();
+        let a = env(&[("LLM_API_KEY", SECRET)]);
+        let (sh, al) = (look(&a), look(&a));
+        let env = Env::two(&sh, &al);
+
+        let r = build_report(
+            &env,
+            Files {
+                dotenv: Dotenv::NotFound,
+                credentials: CredentialsState::Loaded,
+                config_dir: Some(cfg.clone()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(r.toml.source, TomlSource::User);
+        let text = render(&r);
+        assert!(
+            text.contains(&format!("config dir: {}", cfg.display())),
+            "{text}"
+        );
+        assert!(
+            text.contains("user config.toml: found and parsed"),
+            "{text}"
+        );
+        assert!(
+            text.contains("model: user-model (source: user config.toml)"),
+            "{text}"
+        );
+        let v = serde_json::to_value(to_json(&r)).unwrap();
+        assert_eq!(v["settings"]["config_dir"], cfg.display().to_string());
+        assert_eq!(v["settings"]["toml_source"], "user");
+
+        // A skillgen.toml in the working directory wins as a whole file.
+        let cwd = d.path().join("skillgen.toml");
+        std::fs::write(&cwd, "out_dir = \"/cwd/out\"\n").unwrap();
+        let r = build_report(
+            &env,
+            Files {
+                dotenv: Dotenv::NotFound,
+                config_dir: Some(cfg.clone()),
+                cwd_toml: Some(cwd),
+                ..Default::default()
+            },
+        );
+        assert_eq!(r.toml.source, TomlSource::Cwd);
+        assert!(
+            render(&r).contains("skillgen.toml: found and parsed"),
+            "{}",
+            render(&r)
+        );
+        let v = serde_json::to_value(to_json(&r)).unwrap();
+        assert_eq!(v["settings"]["toml_source"], "cwd");
+        assert_eq!(v["settings"]["out_dir"]["value"], "/cwd/out");
+        assert_eq!(v["settings"]["out_dir"]["source"], "skillgen.toml");
+        assert_eq!(
+            v["settings"]["model"]["value"], "gpt-4o",
+            "the user file is not merged"
+        );
+
+        // Neither file exists: defaults.
+        let r = build_report(
+            &env,
+            Files {
+                dotenv: Dotenv::NotFound,
+                config_dir: Some(d.path().join("empty")),
+                ..Default::default()
+            },
+        );
+        assert_eq!(r.toml.source, TomlSource::None);
+        assert!(
+            render(&r).contains("skillgen.toml: not found and user config.toml: not found"),
+            "{}",
+            render(&r)
+        );
+        let v = serde_json::to_value(to_json(&r)).unwrap();
+        assert_eq!(v["settings"]["toml_source"], "none");
+        assert_eq!(
+            v["settings"]["config_dir"],
+            d.path().join("empty").display().to_string()
+        );
+
+        // No resolvable config directory at all.
+        let r = build_report(
+            &env,
+            Files {
+                dotenv: Dotenv::NotFound,
+                ..Default::default()
+            },
+        );
+        assert!(render(&r).contains("config dir: none"), "{}", render(&r));
+        assert_eq!(
+            serde_json::to_value(to_json(&r)).unwrap()["settings"]["config_dir"],
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn open_credentials_file_is_a_problem_with_the_chmod_fix() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = d.path().join("cfg");
+        std::fs::create_dir_all(&cfg).unwrap();
+        let creds = crate::userconfig::credentials_path(&cfg);
+        std::fs::write(&creds, "LLM_API_KEY=not-a-real-key\n").unwrap();
+        let a = env(&[("LLM_API_KEY", SECRET)]);
+        let (sh, al) = (look(&a), look(&a));
+        let env = Env::two(&sh, &al);
+        let open = build_report(
+            &env,
+            Files {
+                dotenv: Dotenv::NotFound,
+                credentials: CredentialsState::Loaded,
+                credentials_mode: Some(0o644),
+                config_dir: Some(cfg.clone()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(exit_code(&open), 1);
+        let text = render(&open);
+        assert!(
+            text.contains(&format!("chmod 600 {}", creds.display())),
+            "{text}"
+        );
+        assert!(text.contains("PROBLEM"), "{text}");
+        assert_masked(&text, &[SECRET]);
+        assert_eq!(serde_json::to_value(to_json(&open)).unwrap()["problems"], 1);
+
+        let private = build_report(
+            &env,
+            Files {
+                dotenv: Dotenv::NotFound,
+                credentials: CredentialsState::Loaded,
+                credentials_mode: Some(0o600),
+                config_dir: Some(cfg),
+                ..Default::default()
+            },
+        );
+        assert_eq!(exit_code(&private), 0);
+        assert!(!render(&private).contains("chmod 600"));
+    }
+
+    #[test]
+    fn blank_values_in_the_user_credentials_file_count_as_unset() {
+        let empty = env(&[]);
+        let creds = env(&[("LLM_API_KEY", "")]);
+        let (shell, dotenv, all) = (look(&empty), look(&empty), look(&creds));
+        let env = Env {
+            shell: &shell,
+            dotenv: &dotenv,
+            all: &all,
+        };
+        let r = build_report(
+            &env,
+            Files {
+                dotenv: Dotenv::NotFound,
+                credentials: CredentialsState::Loaded,
+                ..Default::default()
+            },
+        );
+        assert_eq!(r.keys[0].origin, Origin::Unset);
+        assert_eq!((r.keys[0].len, r.keys[0].problems.len()), (0, 0));
+        assert_eq!((exit_code(&r), problem_count(&r)), (1, 1));
+        let text = render(&r);
+        assert!(
+            text.contains("status: unset") && text.contains("required but not set"),
+            "{text}"
+        );
+        assert!(!text.contains("empty or only whitespace"), "{text}");
+
+        // A blank value from the shell or the dotenv file keeps its old format problem.
+        let (s, a) = (look(&creds), look(&creds));
+        let r = build_report(&Env::two(&s, &a), Files::default());
+        assert_eq!(r.keys[0].origin, Origin::Shell);
+        assert_eq!(r.keys[0].problems, vec![Problem::Empty]);
+        let (s2, a2) = (look(&empty), look(&creds));
+        let r = build_report(&Env::two(&s2, &a2), Files::default());
+        assert_eq!(r.keys[0].origin, Origin::DotenvFile);
+        assert_eq!(r.keys[0].problems, vec![Problem::Empty]);
+    }
+
+    #[test]
+    fn malformed_credentials_file_is_a_problem_without_details() {
+        let a = env(&[("LLM_API_KEY", SECRET)]);
+        let (sh, al) = (look(&a), look(&a));
+        let env = Env::two(&sh, &al);
+        let r = build_report(
+            &env,
+            Files {
+                dotenv: Dotenv::NotFound,
+                credentials: CredentialsState::Failed,
+                config_dir: Some(PathBuf::from("/cfg")),
+                ..Default::default()
+            },
+        );
+        assert_eq!(exit_code(&r), 1);
+        let text = render(&r);
+        assert!(text.contains("credentials file: PROBLEM"), "{text}");
+        assert!(text.contains("details hidden"), "{text}");
+        assert_masked(&text, &[SECRET]);
     }
 }

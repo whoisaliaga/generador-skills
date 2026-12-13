@@ -2,6 +2,12 @@
 name = "skillgen-update"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+description = "Claim extraction, verification, patches and topic suggestions for skillgen."
 
 [dependencies]
 skillgen-core = { path = "../skillgen-core" }

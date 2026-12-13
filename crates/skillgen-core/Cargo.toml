@@ -2,3 +2,9 @@
 name = "skillgen-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+description = "Skill model, SKILL.md parsing and rendering, and the lint engine for skillgen."

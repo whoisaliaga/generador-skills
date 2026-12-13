@@ -1,0 +1,47 @@
+[package]
+name = "skillgen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+description = "Create and update Pi agent skills from the terminal, checked against the current state of the market."
+readme = "../../README.md"
+keywords = ["skills", "llm", "agents", "cli", "tui"]
+categories = ["command-line-utilities", "development-tools"]
+
+[lib]
+name = "skillgen_tui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "skillgen"
+path = "src/main.rs"
+
+[dependencies]
+skillgen-core = { path = "../skillgen-core" }
+skillgen-export = { path = "../skillgen-export" }
+skillgen-llm = { path = "../skillgen-llm" }
+skillgen-research = { path = "../skillgen-research" }
+skillgen-update = { path = "../skillgen-update" }
+ratatui = "0.29"
+toml = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dotenvy = "0.15"
+ureq = { version = "2", features = ["json"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+# `cargo binstall skillgen` downloads the release archive instead of compiling.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/skillgen-v{ version }-{ target }.tar.gz"
+bin-dir = "skillgen-v{ version }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/skillgen-v{ version }-{ target }.zip"
+pkg-fmt = "zip"

@@ -24,7 +24,7 @@ configuration, so you do not need any API key to run them.
 | `skillgen-llm` | the OpenAI-compatible LLM gateway client |
 | `skillgen-research` | registry sources and the Tavily web search |
 | `skillgen-update` | claim extraction, verification, patches, topic suggestions |
-| `skillgen-tui` | the `skillgen` binary: TUI, subcommands, `--json`, config |
+| `skillgen` (`crates/skillgen`) | the `skillgen` binary: TUI, subcommands, `--json`, config |
 
 ## Before you open a pull request
 

@@ -7,7 +7,7 @@ Terminal tool (Rust + ratatui) that generates [Pi](https://github.com/) skills w
 ```bash
 git clone https://github.com/whoisaliaga/generador-skills
 cd generador-skills
-cargo install --path crates/skillgen-tui --locked   # installs `skillgen` into ~/.cargo/bin
+cargo install --path crates/skillgen --locked   # installs `skillgen` into ~/.cargo/bin
 ```
 
 Or grab a prebuilt `skillgen-<tag>-<target>.tar.gz` from the
@@ -16,7 +16,8 @@ Or grab a prebuilt `skillgen-<tag>-<target>.tar.gz` from the
 ## Run
 
 ```bash
-# LLM_API_KEY goes in the dotenv file (see below) or your shell
+# First time only: create the user config directory (see Configuration below).
+# The key comes from your shell, ./.env or <config dir>/credentials.
 cargo run --bin skillgen
 ```
 
@@ -64,10 +65,12 @@ For outdated claims the LLM proposes a minimal edit of only that fragment.
 - Claims that cannot be verified are left untouched. If nothing is outdated, skillgen says
   "Nothing to update: all checked claims are current or unverified" and writes nothing.
 
-`GITHUB_TOKEN` (shell or dotenv file) is optional; it only raises the GitHub API rate limit.
+`GITHUB_TOKEN` (shell, `./.env` or the user credentials file) is optional; it only raises the
+GitHub API rate limit.
 
-**Web search fallback (Tavily).** When `TAVILY_API_KEY` is set and not blank (shell or dotenv
-file; the shell wins), update mode also searches the web, but only for claims the registries
+**Web search fallback (Tavily).** When `TAVILY_API_KEY` is set and not blank (shell, `./.env` or
+the user credentials file; earlier sources win), update mode also searches the web, but only for
+claims the registries
 cannot verify: registry claims that came back unverified, plus `web` claims (time-sensitive
 facts no registry covers, such as a recommended tool or a default; the LLM is allowed to
 extract those only when web search is on). Registry-verified claims are never searched.
@@ -91,10 +94,10 @@ its own).` skillgen never writes the skill registry file itself.
 
 ## Non-interactive: `skillgen create` and `skillgen update`
 
-Both run without the TUI so an agent (e.g. Pi from bash) can call them. They load the dotenv
-file and `skillgen.toml` from the directory you run them in, exactly like the TUI: running
-`skillgen update /some/skill` from a folder without a dotenv file fails with
-`LLM_API_KEY is not set` (exit 1) unless the variables are exported in the shell.
+Both run without the TUI so an agent (e.g. Pi from bash) can call them. They load `./.env` and
+`<config dir>/credentials` (see Configuration below), then `./skillgen.toml` if it exists, else
+`<config dir>/config.toml`; running `skillgen update /some/skill` from a folder with none of those
+fails with `LLM_API_KEY is not set` (exit 1) unless the variables are exported in the shell.
 
 ```bash
 skillgen create --name my-skill --purpose "Review Rust error handling" \
@@ -159,6 +162,28 @@ be selected or accepted and are never written.
 
 Unknown subcommands or flags print the usage and exit 2.
 
+## Install once, run anywhere: `skillgen init`
+
+Installed use should not depend on the directory you happen to be in. `skillgen init` creates the
+user config directory (mode `0700`), a commented `config.toml` and a `credentials` file (mode
+`0600`):
+
+```bash
+skillgen init           # creates what is missing, keeps existing files
+skillgen init --force   # rewrites both files (the old ones are replaced)
+```
+
+The directory is, in order: `SKILLGEN_CONFIG_DIR` when set (the explicit override), then
+`$XDG_CONFIG_HOME/skillgen`, then `~/.config/skillgen`, then `%APPDATA%\skillgen`, then
+`%USERPROFILE%\AppData\Roaming\skillgen`. With none of those available it exits 1 and says to set
+`SKILLGEN_CONFIG_DIR`.
+
+Only `LLM_API_KEY=` is active in `credentials`; `TAVILY_API_KEY` and `GITHUB_TOKEN` are
+commented out. The header says where to get each key and that the file must stay private. The
+command prints which files it created or kept, then the next steps: edit the credentials file and
+run `skillgen check --live`. Exit codes: `0` ok, `1` I/O failure or no resolvable config
+directory, `2` usage.
+
 ## Check your setup: `skillgen check`
 
 ```bash
@@ -173,7 +198,8 @@ exit 2). It **never prints a secret value** or any part of it.
 For each of `LLM_API_KEY` (required), `TAVILY_API_KEY` and `GITHUB_TOKEN` (optional) it shows:
 
 - `status`: `set, from shell` (exported before skillgen started), `set, from dotenv file` (only
-  present after loading the dotenv file in the current directory) or `unset`. A missing
+  present after loading `./.env`), `set, from user credentials file` (only present after loading
+  `<config dir>/credentials`) or `unset`. A missing
   `LLM_API_KEY` is a problem; missing optional keys are only `info` (`TAVILY_API_KEY` enables the
   web search fallback of update mode).
 - `length`: number of characters of the value.
@@ -181,11 +207,18 @@ For each of `LLM_API_KEY` (required), `TAVILY_API_KEY` and `GITHUB_TOKEN` (optio
 - `format`: `ok`, or one `PROBLEM:` line per issue: empty or only whitespace, leading or trailing
   whitespace, wrapped in quotes, contains a newline or carriage return, contains inner spaces.
 
-Then the settings: whether the dotenv file was loaded, whether `skillgen.toml` was found and
-parsed (its parse error is shown as a `PROBLEM:`), and the effective `out_dir`, `model` and
-`base_url` with the source that won (`env VAR (shell)`, `env VAR (dotenv file)`, `skillgen.toml`
+Then the settings: the resolved `config dir` (or `none` when it cannot be resolved), the
+credentials file state, whether `./.env` was loaded, which settings file was used (`skillgen.toml`,
+`user config.toml` or none) and whether it was parsed (its parse error is shown as a `PROBLEM:`),
+and the effective `out_dir`, `model` and `base_url` with the source that won (`env VAR (shell)`,
+`env VAR (dotenv file)`, `env VAR (user credentials file)`, `skillgen.toml`/`user config.toml`
 or `default`; for `out_dir` the default says whether it came from `HOME`, `USERPROFILE`, or
 neither was set). The last line is the summary with the exit code.
+
+On Unix, when `<config dir>/credentials` exists and is readable by group or others
+(`mode & 0o077 != 0`), `check` prints a `PROBLEM:` line with the exact fix
+`chmod 600 <path>` and exits 1. The TUI and the other subcommands never fail because of it. The
+check is skipped on Windows.
 
 `--live` is opt-in; without it no connection is made. For every key that is set and well-formed it
 asks the service, with a short timeout, and prints `OK` or the HTTP status with a hint (401/403 =
@@ -238,8 +271,8 @@ The frontmatter is read line by line (no YAML library), so unusual YAML may be m
 
 ## JSON output (`--json`)
 
-`skillgen create|update|suggest|lint|check` accept `--json` anywhere after (or right before) the
-subcommand, e.g. `skillgen update --json path --yes` or `skillgen lint path --json`. Without
+`skillgen create|update|suggest|lint|check|init` accept `--json` anywhere after (or right before)
+the subcommand, e.g. `skillgen update --json path --yes` or `skillgen lint path --json`. Without
 `--json` every command behaves exactly as described above.
 
 Rules (stable schema `skillgen/1`):
@@ -248,7 +281,7 @@ Rules (stable schema `skillgen/1`):
   ANSI colours). Everything a human would read (lint lines, claim rows, diff, `Saved`/`Updated`,
   the /reload hint, notes, warnings, errors, the dry-run SKILL.md text) goes to **stderr**.
 - Every object has `"schema": "skillgen/1"` and `"command"` (`create`, `update`, `suggest`,
-  `lint` or `check`).
+  `lint`, `check` or `init`).
 - **Exit codes are the same as without `--json`.** A runtime failure still prints its object
   (`ok: false`, `error` set where the schema has it).
 - Usage errors (unknown subcommand, bad or repeated flag, `--json` twice, `--json` with no
@@ -271,12 +304,16 @@ suggest: {"ok":bool, "path":string, "suggestions":[{"title":str, "why":str, "evi
 lint:    {"ok":bool, "path":string, "errors":N, "warnings":N, "tokens":N,
           "findings":[{"severity":"error|warning", "code":str, "message":str}]}
 check:   {"ok":bool,
-          "secrets":[{"name":str, "status":"set|unset", "origin":"shell|dotenv|none", "length":N,
+          "secrets":[{"name":str, "status":"set|unset",
+                      "origin":"shell|dotenv|credentials|none", "length":N,
                       "format_ok":bool, "problems":[str]}],
           "settings":{"dotenv_loaded":bool, "toml_status":str,
+                      "config_dir":str|null, "toml_source":"cwd|user|none",
                       "out_dir":{"value":str, "source":str}, "model":{"value":str, "source":str},
                       "base_url":{"value":str, "source":str}},
           "live":[{"service":str, "ok":bool, "detail":str}] | null, "problems":N}
+init:    {"ok":bool, "config_dir":str|null, "created":[str], "kept":[str],
+          "error":str|null}
 ```
 
 Field notes:
@@ -293,9 +330,15 @@ Field notes:
   reason is on stderr).
 - `check`: `problems` per secret are the same messages as the text report (including
   `required but not set`); `format_ok` is `false` on a format problem or a Tavily prefix mismatch.
-  `toml_status` is `not_found`, `parsed` or `invalid: <reason>`. `live` is `null` without
-  `--live`; `detail` is the same text as the report line. `problems` is the total count that
-  decides the exit code.
+  `origin` is `shell`, `dotenv`, `credentials` or `none`. `toml_status` is `not_found`, `parsed`
+  or `invalid: <reason>`; `toml_source` says which settings file won (`cwd` = `./skillgen.toml`,
+  `user` = `<config dir>/config.toml`, `none` = defaults) and `config_dir` is `null` when it
+  cannot be resolved. `live` is `null` without `--live`; `detail` is the same text as the report
+  line. `problems` is the total count that decides the exit code (it also counts a malformed
+  credentials file and a credentials file readable by group or others).
+- `init`: `created` and `kept` are file paths; `ok` is `false` with `error` set (exit 1) when the
+  config directory cannot be resolved or a file cannot be written. `--json` still never prints a
+  secret value.
 
 Example: an agent checks a skill and reads the proposed changes.
 
@@ -310,9 +353,8 @@ skillgen update ~/.agents/skills/my-skill --yes --json | jq '.written'
 
 Saving writes the final file, so exporting to Pi means saving straight into the folder Pi reads
 skills from. By default that is `~/.agents/skills` (`$HOME/.agents/skills`; `USERPROFILE` when
-`HOME` is not set; `./skills` only when neither is set). To use another folder, set it once in
-`skillgen.toml` (read from the current directory); an existing `skillgen.toml` with `out_dir`
-keeps winning over the default:
+`HOME` is not set; `./skills` only when neither is set). To use another folder, set it once in the
+settings file; an existing settings file with `out_dir` keeps winning over the default:
 
 ```toml
 out_dir = "/path/to/your/pi/skills"
@@ -322,22 +364,37 @@ out_dir = "/path/to/your/pi/skills"
 # author = "skillgen"      # frontmatter metadata.author of created skills
 ```
 
-Unknown keys are rejected.
+Unknown keys are rejected. There are two settings files and **only one is used**:
 
-Precedence: variables already exported in your shell > the dotenv file in the current directory >
-`skillgen.toml` > defaults (`~/.agents/skills`, `gpt-4o`, `https://api.llmapi.ai`). For
-`skillgen create`, `--out` beats all of them.
+1. `./skillgen.toml` in the directory you run from, when it exists: the project-level override.
+2. Otherwise `<config dir>/config.toml`, created by `skillgen init` (see Configuration below).
 
-Put the secrets in a dotenv file next to where you run the program (it is git-ignored and loaded
-automatically at startup):
+The first existing file wins entirely; values are never merged across the two.
 
+### Secrets
+
+The API key is only read from `LLM_API_KEY`; a settings file that contains `api_key` is rejected.
+Secrets are looked up in this order (a variable already set always wins):
+
+1. your shell environment;
+2. `./.env` in the directory you run from, when it exists (the project-level override);
+3. `<config dir>/credentials` (the installed, machine-level file; `chmod 600`).
+
+```bash
+skillgen init    # creates <config dir>/config.toml and <config dir>/credentials
 ```
-LLM_API_KEY=...
-# LLM_API_BASE_URL=...   LLM_API_MODEL=...   SKILLGEN_OUT_DIR=...
-```
 
-The API key is only read from `LLM_API_KEY` (shell or dotenv file); a `skillgen.toml` that
-contains `api_key` is rejected.
+The config directory is, in order: `SKILLGEN_CONFIG_DIR` when set, `$XDG_CONFIG_HOME/skillgen`,
+`~/.config/skillgen`, `%APPDATA%\skillgen`, `%USERPROFILE%\AppData\Roaming\skillgen`. So an
+installed binary works from any folder once `skillgen init` has run. On Unix the directory is
+created with mode `0700` and `credentials` with `0600`; if the credentials file is readable by
+group or others, `skillgen check` warns and exits 1 with the exact fix
+`chmod 600 <path>` (never printed with any value). This check is skipped on Windows.
+
+Precedence for values: shell variables > the `.env` file in the current directory >
+`<config dir>/credentials` (secrets only) and `./skillgen.toml` > `<config dir>/config.toml` >
+defaults (`~/.agents/skills`, `gpt-4o`, `https://api.llmapi.ai`). For `skillgen create`, `--out`
+beats all of them.
 
 ## Layout
 
@@ -348,4 +405,4 @@ contains `api_key` is rejected.
   and the Tavily web search client
 - `skillgen-update`: claim extraction, verification (registries, then web fallback), minimal
   patches, diff, update pipeline
-- `skillgen-tui`: form, update flow state, prompt, reply parsing and the `skillgen` binary
+- `skillgen` (crates/skillgen): form, update flow state, prompt, reply parsing and the `skillgen` binary

@@ -787,6 +787,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
+name = "skillgen"
+version = "0.1.0"
+dependencies = [
+ "dotenvy",
+ "ratatui",
+ "serde",
+ "serde_json",
+ "skillgen-core",
+ "skillgen-export",
+ "skillgen-llm",
+ "skillgen-research",
+ "skillgen-update",
+ "tempfile",
+ "toml",
+ "ureq",
+]
+
+[[package]]
 name = "skillgen-core"
 version = "0.1.0"
 
@@ -811,24 +829,6 @@ name = "skillgen-research"
 version = "0.1.0"
 dependencies = [
  "serde_json",
- "ureq",
-]
-
-[[package]]
-name = "skillgen-tui"
-version = "0.1.0"
-dependencies = [
- "dotenvy",
- "ratatui",
- "serde",
- "serde_json",
- "skillgen-core",
- "skillgen-export",
- "skillgen-llm",
- "skillgen-research",
- "skillgen-update",
- "tempfile",
- "toml",
  "ureq",
 ]
 
