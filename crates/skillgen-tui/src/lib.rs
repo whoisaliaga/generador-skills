@@ -53,6 +53,17 @@ impl FileConfig {
     }
 }
 
+/// Load KEY=VALUE pairs into the process environment. Variables already set win.
+/// A missing file is fine; an unreadable or malformed one is an error.
+pub fn load_env_file(path: &std::path::Path) -> Result<(), String> {
+    match dotenvy::from_path(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.not_found() => Ok(()),
+        // The error text describes the problem, not the file contents.
+        Err(e) => Err(format!("cannot load {}: {e}", path.display())),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Field {
     pub label: &'static str,
@@ -218,6 +229,22 @@ mod tests {
     fn out_dir_default_can_be_overridden() {
         assert_eq!(Form::with_out_dir("/x/skills").fields[OUT_DIR].value, "/x/skills");
         assert_eq!(Form::new().fields[OUT_DIR].value, DEFAULT_OUT_DIR);
+    }
+
+    #[test]
+    fn env_file_sets_vars_but_never_overrides_existing_ones() {
+        let dir = std::env::temp_dir().join(format!("skillgen-envtest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("vars.txt");
+        std::fs::write(&f, "SKILLGEN_T_NEW=from-file\nSKILLGEN_T_KEEP=from-file\n").unwrap();
+        std::env::set_var("SKILLGEN_T_KEEP", "from-shell");
+        load_env_file(&f).unwrap();
+        assert_eq!(std::env::var("SKILLGEN_T_NEW").unwrap(), "from-file");
+        assert_eq!(std::env::var("SKILLGEN_T_KEEP").unwrap(), "from-shell");
+        std::fs::write(&f, "this is not valid\n").unwrap();
+        assert!(load_env_file(&f).is_err());
+        assert!(load_env_file(&dir.join("missing.txt")).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

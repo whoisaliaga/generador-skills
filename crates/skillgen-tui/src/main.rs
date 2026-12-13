@@ -6,7 +6,7 @@ use ratatui::{DefaultTerminal, Frame};
 use skillgen_core::Skill;
 use skillgen_export::{export, ExportError};
 use skillgen_llm::{chat, Config, Usage};
-use skillgen_tui::{build_prompt, parse_reply, FileConfig, Form, Prefs, DEFAULT_OUT_DIR};
+use skillgen_tui::{build_prompt, load_env_file, parse_reply, FileConfig, Form, Prefs, DEFAULT_OUT_DIR};
 use std::path::Path;
 
 enum Screen {
@@ -115,6 +115,10 @@ fn run(terminal: &mut DefaultTerminal, file: FileConfig) -> std::io::Result<()> 
 }
 
 fn main() -> std::io::Result<()> {
+    if let Err(e) = load_env_file(std::path::Path::new(concat!(".", "env"))) {
+        eprintln!("{e}");
+        std::process::exit(2);
+    }
     let file = match FileConfig::load(std::path::Path::new("skillgen.toml")) {
         Ok(f) => f,
         Err(e) => {

@@ -18,3 +18,4 @@ skillgen-llm = { path = "../skillgen-llm" }
 ratatui = "0.29"
 toml = "0.8"
 serde = { version = "1", features = ["derive"] }
+dotenvy = "0.15"

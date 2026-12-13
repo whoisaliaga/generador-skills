@@ -5,7 +5,7 @@ Terminal tool (Rust + ratatui) that generates [Pi](https://github.com/) skills w
 ## Run
 
 ```bash
-export LLM_API_KEY=...   # required; never stored in files
+# LLM_API_KEY goes in the dotenv file (see below) or your shell
 cargo run --bin skillgen
 ```
 
@@ -23,9 +23,19 @@ out_dir = "/path/to/your/pi/skills"
 # base_url = "https://api.llmapi.ai"
 ```
 
-Precedence: environment (`SKILLGEN_OUT_DIR`, `LLM_API_MODEL`, `LLM_API_BASE_URL`) > `skillgen.toml` > defaults
-(`./skills`, `gpt-4o`, `https://api.llmapi.ai`). The API key is only read from `LLM_API_KEY`;
-a `skillgen.toml` that contains `api_key` is rejected.
+Precedence: variables already exported in your shell > the dotenv file in the current directory >
+`skillgen.toml` > defaults (`./skills`, `gpt-4o`, `https://api.llmapi.ai`).
+
+Put the secrets in a dotenv file next to where you run the program (it is git-ignored and loaded
+automatically at startup):
+
+```
+LLM_API_KEY=...
+# LLM_API_BASE_URL=...   LLM_API_MODEL=...   SKILLGEN_OUT_DIR=...
+```
+
+The API key is only read from `LLM_API_KEY` (shell or dotenv file); a `skillgen.toml` that
+contains `api_key` is rejected.
 
 ## Layout
 
