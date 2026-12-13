@@ -5,15 +5,27 @@ Terminal tool (Rust + ratatui) that generates [Pi](https://github.com/) skills w
 ## Run
 
 ```bash
-export LLM_API_KEY=...                         # required
-export LLM_API_BASE_URL=https://api.llmapi.ai  # optional (default shown)
-export LLM_API_MODEL=gpt-4o                    # optional (default shown)
+export LLM_API_KEY=...   # required; never stored in files
 cargo run --bin skillgen
 ```
 
 Fill the form, press Enter to generate, review the preview, then `s` to save
 `<output dir>/<name>/SKILL.md` (`o` overwrites an existing one).
-The key is read only from the environment and is never written to disk.
+
+## Where skills are saved (and "export")
+
+Saving writes the final file, so exporting to Pi means saving straight into the folder Pi reads
+skills from. Set it once in `skillgen.toml` (read from the current directory):
+
+```toml
+out_dir = "/path/to/your/pi/skills"
+# model = "gpt-4o"
+# base_url = "https://api.llmapi.ai"
+```
+
+Precedence: environment (`SKILLGEN_OUT_DIR`, `LLM_API_MODEL`, `LLM_API_BASE_URL`) > `skillgen.toml` > defaults
+(`./skills`, `gpt-4o`, `https://api.llmapi.ai`). The API key is only read from `LLM_API_KEY`;
+a `skillgen.toml` that contains `api_key` is rejected.
 
 ## Layout
 

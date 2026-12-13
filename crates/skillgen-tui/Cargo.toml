@@ -16,3 +16,5 @@ skillgen-core = { path = "../skillgen-core" }
 skillgen-export = { path = "../skillgen-export" }
 skillgen-llm = { path = "../skillgen-llm" }
 ratatui = "0.29"
+toml = "0.8"
+serde = { version = "1", features = ["derive"] }

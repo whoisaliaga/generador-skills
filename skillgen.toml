@@ -1,0 +1,8 @@
+# skillgen settings. The API key does NOT go here: export LLM_API_KEY in your shell.
+# Environment variables (SKILLGEN_OUT_DIR, LLM_API_MODEL, LLM_API_BASE_URL) override this file.
+
+# Where skills are saved as <out_dir>/<name>/SKILL.md. Point it at the folder Pi reads skills from.
+out_dir = "./skills"
+
+# model = "gpt-4o"
+# base_url = "https://api.llmapi.ai"

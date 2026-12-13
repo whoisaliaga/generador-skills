@@ -1,12 +1,57 @@
 //! Testable logic behind the `skillgen` TUI: form state, prompt building, reply parsing.
 use skillgen_core::{validate_name, Skill};
 
+pub const DEFAULT_OUT_DIR: &str = "./skills";
 pub const NAME: usize = 0;
 pub const PURPOSE: usize = 1;
 pub const STACK: usize = 2;
 pub const LEVEL: usize = 3;
 pub const LANGUAGE: usize = 4;
 pub const OUT_DIR: usize = 5;
+
+/// Optional settings from `skillgen.toml`. The API key is never read from here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileConfig {
+    pub out_dir: Option<String>,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+}
+
+impl FileConfig {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            out_dir: Option<String>,
+            model: Option<String>,
+            base_url: Option<String>,
+        }
+        let table: toml::Table = text.parse().map_err(|e| format!("invalid skillgen.toml: {e}"))?;
+        if table.contains_key("api_key") {
+            return Err("skillgen.toml must not contain the API key; set LLM_API_KEY in the environment".into());
+        }
+        let raw: Raw = table.try_into().map_err(|e| format!("invalid skillgen.toml: {e}"))?;
+        Ok(Self { out_dir: raw.out_dir, model: raw.model, base_url: raw.base_url })
+    }
+
+    /// Missing file means defaults; an unreadable or invalid file is an error.
+    pub fn load(path: &std::path::Path) -> Result<Self, String> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Self::parse(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+        }
+    }
+
+    /// Lookup for `skillgen_llm::Config::from_lookup`: environment wins over the file.
+    pub fn lookup(&self, key: &str, env: impl Fn(&str) -> Option<String>) -> Option<String> {
+        env(key).or_else(|| match key {
+            "LLM_API_MODEL" => self.model.clone(),
+            "LLM_API_BASE_URL" => self.base_url.clone(),
+            _ => None,
+        })
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Field {
@@ -32,6 +77,10 @@ pub struct Form {
 
 impl Form {
     pub fn new() -> Self {
+        Self::with_out_dir(DEFAULT_OUT_DIR)
+    }
+
+    pub fn with_out_dir(out_dir: &str) -> Self {
         let f = |label, value: &str| Field { label, value: value.to_string() };
         Self {
             fields: vec![
@@ -40,7 +89,7 @@ impl Form {
                 f("Stack / technologies", ""),
                 f("Reader level", "intermediate"),
                 f("Skill language", "English"),
-                f("Output directory", "./skills"),
+                f("Output directory", out_dir),
             ],
             focus: 0,
         }
@@ -134,6 +183,41 @@ mod tests {
         assert_eq!((f.fields[NAME].value.as_str(), f.fields[PURPOSE].value.as_str()), ("a", "x"));
         f.backspace(); f.backspace(); // extra backspace on empty must not panic
         assert_eq!(f.fields[PURPOSE].value, "");
+    }
+
+    #[test]
+    fn file_config_parses_known_keys() {
+        let c = FileConfig::parse("out_dir = \"/p/skills\"\nmodel = \"m\"\nbase_url = \"http://x\"\n").unwrap();
+        assert_eq!(c, FileConfig { out_dir: Some("/p/skills".into()), model: Some("m".into()), base_url: Some("http://x".into()) });
+        assert_eq!(FileConfig::parse("").unwrap(), FileConfig::default());
+    }
+
+    #[test]
+    fn file_config_rejects_bad_toml_and_refuses_an_api_key() {
+        assert!(FileConfig::parse("out_dir = [").is_err());
+        let e = FileConfig::parse("api_key = \"sk-1\"").unwrap_err();
+        assert!(e.contains("LLM_API_KEY") && !e.contains("sk-1"), "{e}");
+    }
+
+    #[test]
+    fn file_config_load_missing_file_is_default() {
+        let p = std::env::temp_dir().join("skillgen-no-such-config.toml");
+        assert_eq!(FileConfig::load(&p).unwrap(), FileConfig::default());
+    }
+
+    #[test]
+    fn env_overrides_file_in_lookup() {
+        let c = FileConfig { model: Some("file-m".into()), base_url: Some("http://file".into()), ..Default::default() };
+        let env = |k: &str| (k == "LLM_API_MODEL").then(|| "env-m".to_string());
+        assert_eq!(c.lookup("LLM_API_MODEL", env).as_deref(), Some("env-m"));
+        assert_eq!(c.lookup("LLM_API_BASE_URL", env).as_deref(), Some("http://file"));
+        assert_eq!(c.lookup("LLM_API_KEY", env), None);
+    }
+
+    #[test]
+    fn out_dir_default_can_be_overridden() {
+        assert_eq!(Form::with_out_dir("/x/skills").fields[OUT_DIR].value, "/x/skills");
+        assert_eq!(Form::new().fields[OUT_DIR].value, DEFAULT_OUT_DIR);
     }
 
     #[test]

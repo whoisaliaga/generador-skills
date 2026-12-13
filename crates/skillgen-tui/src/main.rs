@@ -6,7 +6,7 @@ use ratatui::{DefaultTerminal, Frame};
 use skillgen_core::Skill;
 use skillgen_export::{export, ExportError};
 use skillgen_llm::{chat, Config, Usage};
-use skillgen_tui::{build_prompt, parse_reply, Form, Prefs};
+use skillgen_tui::{build_prompt, parse_reply, FileConfig, Form, Prefs, DEFAULT_OUT_DIR};
 use std::path::Path;
 
 enum Screen {
@@ -17,11 +17,12 @@ enum Screen {
 struct App {
     screen: Screen,
     form: Form,
+    file: FileConfig,
     status: String,
 }
 
-fn generate(prefs: &Prefs) -> Result<(Skill, Option<Usage>), String> {
-    let cfg = Config::from_env().map_err(|e| e.to_string())?;
+fn generate(prefs: &Prefs, file: &FileConfig) -> Result<(Skill, Option<Usage>), String> {
+    let cfg = Config::from_lookup(|k| file.lookup(k, |k| std::env::var(k).ok())).map_err(|e| e.to_string())?;
     let (system, user) = build_prompt(prefs);
     let reply = chat(&cfg, &system, &user).map_err(|e| e.to_string())?;
     let skill = parse_reply(&prefs.name, &reply.content)?;
@@ -57,8 +58,9 @@ fn draw(f: &mut Frame, app: &App) {
     f.render_widget(Paragraph::new(app.status.as_str()).style(Style::new().fg(Color::Yellow)), status);
 }
 
-fn run(terminal: &mut DefaultTerminal) -> std::io::Result<()> {
-    let mut app = App { screen: Screen::Form, form: Form::new(), status: String::new() };
+fn run(terminal: &mut DefaultTerminal, file: FileConfig) -> std::io::Result<()> {
+    let out_dir = std::env::var("SKILLGEN_OUT_DIR").ok().or(file.out_dir.clone()).unwrap_or_else(|| DEFAULT_OUT_DIR.to_string());
+    let mut app = App { screen: Screen::Form, form: Form::with_out_dir(&out_dir), file, status: String::new() };
     loop {
         terminal.draw(|f| draw(f, &app))?;
         let Event::Key(key) = event::read()? else { continue };
@@ -80,7 +82,7 @@ fn run(terminal: &mut DefaultTerminal) -> std::io::Result<()> {
                     Ok(prefs) => {
                         app.status = "Generating…".into();
                         terminal.draw(|f| draw(f, &app))?;
-                        match generate(&prefs) {
+                        match generate(&prefs, &app.file) {
                             Ok((skill, usage)) => {
                                 app.status.clear();
                                 app.screen = Screen::Preview { skill, prefs, usage, scroll: 0 };
@@ -113,8 +115,15 @@ fn run(terminal: &mut DefaultTerminal) -> std::io::Result<()> {
 }
 
 fn main() -> std::io::Result<()> {
+    let file = match FileConfig::load(std::path::Path::new("skillgen.toml")) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
     let mut terminal = ratatui::init();
-    let result = run(&mut terminal);
+    let result = run(&mut terminal, file);
     ratatui::restore();
     result
 }
