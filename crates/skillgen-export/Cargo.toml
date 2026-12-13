@@ -1,0 +1,10 @@
+[package]
+name = "skillgen-export"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+skillgen-core = { path = "../skillgen-core" }
+
+[dev-dependencies]
+tempfile = "3"
