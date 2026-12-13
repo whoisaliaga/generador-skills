@@ -1,0 +1,18 @@
+[package]
+name = "skillgen-tui"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "skillgen_tui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "skillgen"
+path = "src/main.rs"
+
+[dependencies]
+skillgen-core = { path = "../skillgen-core" }
+skillgen-export = { path = "../skillgen-export" }
+skillgen-llm = { path = "../skillgen-llm" }
+ratatui = "0.29"

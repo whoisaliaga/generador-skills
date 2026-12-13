@@ -1,0 +1,194 @@
+//! Testable logic behind the `skillgen` TUI: form state, prompt building, reply parsing.
+use skillgen_core::{validate_name, Skill};
+
+pub const NAME: usize = 0;
+pub const PURPOSE: usize = 1;
+pub const STACK: usize = 2;
+pub const LEVEL: usize = 3;
+pub const LANGUAGE: usize = 4;
+pub const OUT_DIR: usize = 5;
+
+#[derive(Debug, Clone)]
+pub struct Field {
+    pub label: &'static str,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prefs {
+    pub name: String,
+    pub purpose: String,
+    pub stack: String,
+    pub level: String,
+    pub language: String,
+    pub out_dir: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Form {
+    pub fields: Vec<Field>,
+    pub focus: usize,
+}
+
+impl Form {
+    pub fn new() -> Self {
+        let f = |label, value: &str| Field { label, value: value.to_string() };
+        Self {
+            fields: vec![
+                f("Skill name (kebab-case)", ""),
+                f("What should the skill do?", ""),
+                f("Stack / technologies", ""),
+                f("Reader level", "intermediate"),
+                f("Skill language", "English"),
+                f("Output directory", "./skills"),
+            ],
+            focus: 0,
+        }
+    }
+    pub fn type_char(&mut self, c: char) {
+        self.fields[self.focus].value.push(c);
+    }
+    pub fn backspace(&mut self) {
+        self.fields[self.focus].value.pop();
+    }
+    pub fn next(&mut self) {
+        self.focus = (self.focus + 1) % self.fields.len();
+    }
+    pub fn prev(&mut self) {
+        self.focus = (self.focus + self.fields.len() - 1) % self.fields.len();
+    }
+    pub fn prefs(&self) -> Result<Prefs, String> {
+        let v = |i: usize| self.fields[i].value.trim().to_string();
+        let name = v(NAME);
+        validate_name(&name).map_err(|e| e.to_string())?;
+        let purpose = v(PURPOSE);
+        if purpose.is_empty() {
+            return Err("purpose must not be empty".into());
+        }
+        Ok(Prefs {
+            name,
+            purpose,
+            stack: v(STACK),
+            level: v(LEVEL),
+            language: v(LANGUAGE),
+            out_dir: v(OUT_DIR),
+        })
+    }
+}
+
+impl Default for Form {
+    fn default() -> Self { Self::new() }
+}
+
+pub fn build_prompt(p: &Prefs) -> (String, String) {
+    let system = "You write skills for the Pi coding agent. A skill is a focused, actionable \
+markdown guide that tells an agent when and how to do one kind of task.\n\
+Reply with exactly: a first line `DESCRIPTION: <one sentence saying what the skill does and when to \
+use it>`, a blank line, then the markdown body (no frontmatter, no code fence around the reply). \
+Prefer concrete rules, patterns and short examples over generic advice."
+        .to_string();
+    let stack = if p.stack.is_empty() { "not specified" } else { p.stack.as_str() };
+    let user = format!(
+        "Create the skill `{}`.\nPurpose: {}\nStack / technologies: {}\nReader level: {}\nWrite it in: {}",
+        p.name, p.purpose, stack, p.level, p.language
+    );
+    (system, user)
+}
+
+pub fn parse_reply(name: &str, content: &str) -> Result<Skill, String> {
+    let mut text = content.trim();
+    if text.starts_with("```") {
+        text = text.split_once('\n').map_or("", |(_, rest)| rest);
+        text = text.trim_end().strip_suffix("```").unwrap_or(text);
+    }
+    let text = text.trim();
+    let rest = text
+        .strip_prefix("DESCRIPTION:")
+        .ok_or("reply must start with `DESCRIPTION:`")?;
+    let (desc, body) = rest.split_once('\n').unwrap_or((rest, ""));
+    if body.trim().is_empty() {
+        return Err("reply has no body after the description".into());
+    }
+    Skill::new(name, desc.trim(), body.trim()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filled() -> Form {
+        let mut f = Form::new();
+        for c in "rust-cli".chars() { f.type_char(c); }
+        f.next();
+        for c in " Build CLIs ".chars() { f.type_char(c); }
+        f
+    }
+
+    #[test]
+    fn typing_and_backspace_edit_only_the_focused_field() {
+        let mut f = Form::new();
+        f.type_char('a'); f.type_char('b'); f.backspace();
+        assert_eq!(f.fields[NAME].value, "a");
+        f.next();
+        f.type_char('x');
+        assert_eq!((f.fields[NAME].value.as_str(), f.fields[PURPOSE].value.as_str()), ("a", "x"));
+        f.backspace(); f.backspace(); // extra backspace on empty must not panic
+        assert_eq!(f.fields[PURPOSE].value, "");
+    }
+
+    #[test]
+    fn focus_wraps_both_ways() {
+        let mut f = Form::new();
+        f.prev();
+        assert_eq!(f.focus, OUT_DIR);
+        f.next();
+        assert_eq!(f.focus, NAME);
+    }
+
+    #[test]
+    fn prefs_validates_name_and_purpose() {
+        let mut f = Form::new();
+        assert!(f.prefs().unwrap_err().contains("invalid skill name"));
+        for c in "Bad Name".chars() { f.type_char(c); }
+        assert!(f.prefs().unwrap_err().contains("invalid skill name"));
+        let f = { let mut g = Form::new(); for c in "ok".chars() { g.type_char(c); } g };
+        assert!(f.prefs().unwrap_err().contains("purpose"));
+    }
+
+    #[test]
+    fn prefs_trims_and_carries_defaults() {
+        let p = filled().prefs().unwrap();
+        assert_eq!(p.name, "rust-cli");
+        assert_eq!(p.purpose, "Build CLIs");
+        assert_eq!((p.level.as_str(), p.language.as_str(), p.out_dir.as_str()), ("intermediate", "English", "./skills"));
+    }
+
+    #[test]
+    fn prompt_includes_preferences_and_reply_contract() {
+        let mut p = filled().prefs().unwrap();
+        p.stack = "clap, tokio".into();
+        let (system, user) = build_prompt(&p);
+        assert!(system.contains("DESCRIPTION:"));
+        for needle in ["rust-cli", "Build CLIs", "clap, tokio", "intermediate", "English"] {
+            assert!(user.contains(needle), "missing {needle}");
+        }
+    }
+
+    #[test]
+    fn parses_description_and_body() {
+        let s = parse_reply("a", "DESCRIPTION: Does a thing\n\n# Title\n\nText").unwrap();
+        assert_eq!((s.name.as_str(), s.description.as_str(), s.body.as_str()), ("a", "Does a thing", "# Title\n\nText"));
+    }
+
+    #[test]
+    fn parse_tolerates_code_fences() {
+        let s = parse_reply("a", "```markdown\nDESCRIPTION: D\n\n# T\n```").unwrap();
+        assert_eq!((s.description.as_str(), s.body.as_str()), ("D", "# T"));
+    }
+
+    #[test]
+    fn parse_rejects_reply_without_description_or_body() {
+        assert!(parse_reply("a", "# Just a body").is_err());
+        assert!(parse_reply("a", "DESCRIPTION: only").is_err());
+    }
+}
