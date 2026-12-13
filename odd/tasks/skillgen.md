@@ -31,7 +31,7 @@ Update mode and market research follow after the MVP.
 - T8 S10: `skillgen check [--live]` — worker — commit: 02a60db
 - T5e S6: Tavily web search source (key `TAVILY_API_KEY`, user is registering) — inline — commit: 229f8c9
 
-- T9 S9,S11: Gentle-style output (prompt, render with license/metadata, validation) + `skillgen lint` — commit: pending
+- T9 S9,S11: Gentle-style output (prompt, render with license/metadata, validation) + `skillgen lint` — commit: b7f7766
 - T10 S12,S13: non-interactive subcommands + default `~/.agents/skills` + /reload hint — commit: pending
 
 ## Log
