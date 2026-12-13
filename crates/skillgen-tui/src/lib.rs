@@ -1,6 +1,8 @@
 //! Testable logic behind the `skillgen` TUI: form state, prompt building, reply parsing.
 use skillgen_core::{validate_name, Skill};
 
+pub mod update;
+
 pub const DEFAULT_OUT_DIR: &str = "./skills";
 pub const NAME: usize = 0;
 pub const PURPOSE: usize = 1;
@@ -41,6 +43,11 @@ impl FileConfig {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(format!("cannot read {}: {e}", path.display())),
         }
+    }
+
+    /// Output directory for both flows: `SKILLGEN_OUT_DIR` > `out_dir` in the file > `./skills`.
+    pub fn out_dir(&self, env: impl Fn(&str) -> Option<String>) -> String {
+        env("SKILLGEN_OUT_DIR").or_else(|| self.out_dir.clone()).unwrap_or_else(|| DEFAULT_OUT_DIR.to_string())
     }
 
     /// Lookup for `skillgen_llm::Config::from_lookup`: environment wins over the file.
@@ -223,6 +230,15 @@ mod tests {
         assert_eq!(c.lookup("LLM_API_MODEL", env).as_deref(), Some("env-m"));
         assert_eq!(c.lookup("LLM_API_BASE_URL", env).as_deref(), Some("http://file"));
         assert_eq!(c.lookup("LLM_API_KEY", env), None);
+    }
+
+    #[test]
+    fn out_dir_resolution_env_then_file_then_default() {
+        let file = FileConfig { out_dir: Some("/file".into()), ..Default::default() };
+        let env = |k: &str| (k == "SKILLGEN_OUT_DIR").then(|| "/env".to_string());
+        assert_eq!(file.out_dir(env), "/env");
+        assert_eq!(file.out_dir(|_| None), "/file");
+        assert_eq!(FileConfig::default().out_dir(|_| None), DEFAULT_OUT_DIR);
     }
 
     #[test]

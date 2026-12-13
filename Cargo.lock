@@ -824,6 +824,9 @@ dependencies = [
  "skillgen-core",
  "skillgen-export",
  "skillgen-llm",
+ "skillgen-research",
+ "skillgen-update",
+ "tempfile",
  "toml",
 ]
 

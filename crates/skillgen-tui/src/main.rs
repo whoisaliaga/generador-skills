@@ -1,15 +1,22 @@
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 use skillgen_core::Skill;
 use skillgen_export::{export, ExportError};
 use skillgen_llm::{chat, Config, Usage};
-use skillgen_tui::{build_prompt, load_env_file, parse_reply, FileConfig, Form, Prefs, DEFAULT_OUT_DIR};
+use skillgen_research::{CratesIo, EndOfLife, GitHubReleases, Npm, PyPi, Source};
+use skillgen_tui::update::{entry_row, item_row, start_choice, Effect, Key, Screen as UpdateScreen, StartChoice, UpdateFlow};
+use skillgen_tui::{build_prompt, load_env_file, parse_reply, FileConfig, Form, Prefs};
+use skillgen_update::patch::DiffLine;
+use skillgen_update::{run_update, UpdateItem};
 use std::path::Path;
 
 enum Screen {
+    Start,
+    Update(UpdateFlow),
     Form,
     Preview { skill: Skill, prefs: Prefs, usage: Option<Usage>, scroll: u16 },
 }
@@ -29,10 +36,102 @@ fn generate(prefs: &Prefs, file: &FileConfig) -> Result<(Skill, Option<Usage>), 
     Ok((skill, reply.usage))
 }
 
+fn analyze(skill: &Skill, file: &FileConfig) -> Result<Vec<UpdateItem>, String> {
+    let cfg = Config::from_lookup(|k| file.lookup(k, |k| std::env::var(k).ok())).map_err(|e| e.to_string())?;
+    let ask = |system: &str, user: &str| chat(&cfg, system, user).map(|r| r.content).map_err(|e| e.to_string());
+    let token = std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.trim().is_empty());
+    let sources: Vec<Box<dyn Source>> = vec![
+        Box::new(CratesIo::new()),
+        Box::new(Npm::new()),
+        Box::new(PyPi::new()),
+        Box::new(EndOfLife::new()),
+        Box::new(GitHubReleases::new(token)),
+    ];
+    run_update(skill, ask, &sources)
+}
+
+fn to_key(code: KeyCode) -> Key {
+    match code {
+        KeyCode::Char(c) => Key::Char(c),
+        KeyCode::Enter => Key::Enter,
+        KeyCode::Esc => Key::Esc,
+        KeyCode::Up => Key::Up,
+        KeyCode::Down => Key::Down,
+        _ => Key::Other,
+    }
+}
+
+fn hint(f: &mut Frame, area: ratatui::layout::Rect, text: &str) {
+    f.render_widget(Paragraph::new(text.to_string()).style(Style::new().add_modifier(Modifier::DIM)), area);
+}
+
+fn draw_list(f: &mut Frame, area: ratatui::layout::Rect, title: String, rows: Vec<ListItem>, selected: usize) {
+    let list = List::new(rows)
+        .block(Block::default().borders(Borders::ALL).title(title))
+        .highlight_style(Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD))
+        .highlight_symbol("> ");
+    let mut state = ListState::default().with_selected(Some(selected));
+    f.render_stateful_widget(list, area, &mut state);
+}
+
+fn draw_update(f: &mut Frame, flow: &UpdateFlow, main: ratatui::layout::Rect, help: ratatui::layout::Rect) {
+    match &flow.screen {
+        UpdateScreen::Pick { entries, selected } => {
+            let rows = entries
+                .iter()
+                .map(|e| {
+                    let style = if e.loaded.is_err() { Style::new().fg(Color::Red) } else { Style::new() };
+                    ListItem::new(entry_row(e)).style(style)
+                })
+                .collect();
+            draw_list(f, main, format!("Update a skill in {}", flow.out_dir.display()), rows, *selected);
+            hint(f, help, "↑↓ choose · Enter analyze · Esc back");
+        }
+        UpdateScreen::Review(s) => {
+            let rows = s
+                .items
+                .iter()
+                .map(|i| {
+                    let style = if i.change.is_some() { Style::new() } else { Style::new().add_modifier(Modifier::DIM) };
+                    ListItem::new(item_row(i)).style(style)
+                })
+                .collect();
+            draw_list(f, main, format!("Review: {} ({} claims)", s.skill.name, s.items.len()), rows, s.selected);
+            hint(f, help, "↑↓ move · Space accept/reject · d/Enter diff · Esc back");
+        }
+        UpdateScreen::Diff { session, diff, scroll, .. } => {
+            let lines: Vec<Line> = diff
+                .iter()
+                .map(|d| match d {
+                    DiffLine::Same(l) => Line::from(format!("  {l}")),
+                    DiffLine::Removed(l) => Line::from(Span::styled(format!("- {l}"), Style::new().fg(Color::Red))),
+                    DiffLine::Added(l) => Line::from(Span::styled(format!("+ {l}"), Style::new().fg(Color::Green))),
+                })
+                .collect();
+            let p = Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .scroll((*scroll, 0))
+                .block(Block::default().borders(Borders::ALL).title(format!("Diff: {}", session.path.display())));
+            f.render_widget(p, main);
+            hint(f, help, "↑↓ scroll · y write file · Esc back (nothing written)");
+        }
+    }
+}
+
 fn draw(f: &mut Frame, app: &App) {
     let [main, status, help] =
         Layout::vertical([Constraint::Min(3), Constraint::Length(1), Constraint::Length(1)]).areas(f.area());
+    let mut status_text = app.status.as_str();
     match &app.screen {
+        Screen::Start => {
+            let text = "skillgen\n\n  c  create a new skill\n  u  update an existing skill\n  q  quit";
+            f.render_widget(Paragraph::new(text).block(Block::default().borders(Borders::ALL).title("Start")), main);
+            hint(f, help, "c create · u update · Esc/q quit");
+        }
+        Screen::Update(flow) => {
+            draw_update(f, flow, main, help);
+            status_text = flow.status.as_str();
+        }
         Screen::Form => {
             let rows = Layout::vertical(vec![Constraint::Length(3); app.form.fields.len()]).split(main);
             for (i, field) in app.form.fields.iter().enumerate() {
@@ -55,12 +154,12 @@ fn draw(f: &mut Frame, app: &App) {
             f.render_widget(Paragraph::new("↑↓ scroll · s save · o overwrite · Esc back · q quit").style(Style::new().add_modifier(Modifier::DIM)), help);
         }
     }
-    f.render_widget(Paragraph::new(app.status.as_str()).style(Style::new().fg(Color::Yellow)), status);
+    f.render_widget(Paragraph::new(status_text).style(Style::new().fg(Color::Yellow)), status);
 }
 
 fn run(terminal: &mut DefaultTerminal, file: FileConfig) -> std::io::Result<()> {
-    let out_dir = std::env::var("SKILLGEN_OUT_DIR").ok().or(file.out_dir.clone()).unwrap_or_else(|| DEFAULT_OUT_DIR.to_string());
-    let mut app = App { screen: Screen::Form, form: Form::with_out_dir(&out_dir), file, status: String::new() };
+    let out_dir = file.out_dir(|k| std::env::var(k).ok());
+    let mut app = App { screen: Screen::Start, form: Form::with_out_dir(&out_dir), file, status: String::new() };
     loop {
         terminal.draw(|f| draw(f, &app))?;
         let Event::Key(key) = event::read()? else { continue };
@@ -71,6 +170,25 @@ fn run(terminal: &mut DefaultTerminal, file: FileConfig) -> std::io::Result<()> 
             return Ok(());
         }
         match &mut app.screen {
+            Screen::Start => match start_choice(to_key(key.code)) {
+                Some(StartChoice::Quit) => return Ok(()),
+                Some(StartChoice::Create) => app.screen = Screen::Form,
+                Some(StartChoice::Update) => app.screen = Screen::Update(UpdateFlow::open(Path::new(&out_dir))),
+                None => {}
+            },
+            Screen::Update(flow) => match flow.key(to_key(key.code)) {
+                Effect::None => {}
+                Effect::Exit => {
+                    app.status.clear();
+                    app.screen = Screen::Start;
+                }
+                Effect::Analyze => {
+                    terminal.draw(|f| draw(f, &app))?;
+                    let Screen::Update(flow) = &mut app.screen else { unreachable!() };
+                    let file = &app.file;
+                    flow.analyze(|skill| analyze(skill, file));
+                }
+            },
             Screen::Form => match key.code {
                 KeyCode::Esc => return Ok(()),
                 KeyCode::Tab | KeyCode::Down => app.form.next(),

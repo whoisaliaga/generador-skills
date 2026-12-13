@@ -3,6 +3,8 @@
 //! untouched, and nothing is called outdated without a source URL.
 use skillgen_core::Skill;
 pub mod patch;
+pub mod pipeline;
+pub use pipeline::{preview, run_update, UpdateItem};
 
 use skillgen_research::{Finding, Source};
 

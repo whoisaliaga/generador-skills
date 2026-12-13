@@ -1,0 +1,457 @@
+//! State machine of the update flow: pick a skill, review proposed changes, preview the diff,
+//! write only after an explicit `y`. `main.rs` only renders this state and feeds keys.
+use skillgen_core::Skill;
+use skillgen_export::{list_skills, load_skill, save_text};
+use skillgen_update::patch::DiffLine;
+use skillgen_update::{preview, UpdateItem, Verdict};
+use std::path::{Path, PathBuf};
+
+pub const NOTHING_TO_UPDATE: &str = "Nothing to update: all checked claims are current or unverified";
+pub const ANALYZING: &str = "Analyzing…";
+
+/// Terminal-independent key, so the flow can be unit tested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Enter,
+    Esc,
+    Up,
+    Down,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartChoice {
+    Create,
+    Update,
+    Quit,
+}
+
+/// Start screen: `c` create, `u` update, Esc or `q` quit.
+pub fn start_choice(key: Key) -> Option<StartChoice> {
+    match key {
+        Key::Char('c') => Some(StartChoice::Create),
+        Key::Char('u') => Some(StartChoice::Update),
+        Key::Char('q') | Key::Esc => Some(StartChoice::Quit),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub path: PathBuf,
+    /// Parsed skill and raw text, or why the file could not be read.
+    pub loaded: Result<(Skill, String), String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Session {
+    pub path: PathBuf,
+    pub skill: Skill,
+    pub raw: String,
+    pub items: Vec<UpdateItem>,
+    pub selected: usize,
+}
+
+#[derive(Debug, Clone)]
+pub enum Screen {
+    Pick { entries: Vec<Entry>, selected: usize },
+    Review(Session),
+    Diff { session: Session, new_text: String, diff: Vec<DiffLine>, scroll: u16 },
+}
+
+/// What the caller must do after a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    /// Show `ANALYZING`, then call `UpdateFlow::analyze`.
+    Analyze,
+    /// Leave the update flow (back to the start screen).
+    Exit,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateFlow {
+    pub out_dir: PathBuf,
+    pub screen: Screen,
+    pub status: String,
+}
+
+pub fn entry_row(e: &Entry) -> String {
+    match &e.loaded {
+        Ok((skill, _)) => format!("{} — {}", skill.name, skill.description),
+        Err(why) => format!("{} (cannot read: {why})", e.path.display()),
+    }
+}
+
+/// `[x]`/`[ ]`, subject, stated -> latest, verdict kind, and the source or the reason.
+pub fn item_row(item: &UpdateItem) -> String {
+    let flag = if item.accepted && item.change.is_some() { "[x]" } else { "[ ]" };
+    let c = &item.claim;
+    let rest = match &item.verdict {
+        Verdict::Outdated { latest, source_url, .. } => {
+            let mut s = format!("{} -> {latest} · outdated · {source_url}", c.stated_version);
+            if item.change.is_none() {
+                let why = item.error.as_deref().unwrap_or("no change proposed");
+                s.push_str(&format!(" · no change: {why}"));
+            }
+            s
+        }
+        Verdict::Current { source_url } => format!("{} · current · {source_url}", c.stated_version),
+        Verdict::Unverified { reason } => format!("{} · unverified: {reason}", c.stated_version),
+    };
+    format!("{flag} {} ({}): {rest}", c.subject, c.registry)
+}
+
+fn list_entries(dir: &Path) -> Result<Vec<Entry>, String> {
+    let paths = list_skills(dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
+    Ok(paths
+        .into_iter()
+        .map(|path| {
+            let loaded = load_skill(&path).map_err(|e| match e {
+                skillgen_export::ExportError::Parse(_, why) => why,
+                other => other.to_string(),
+            });
+            Entry { path, loaded }
+        })
+        .collect())
+}
+
+fn has_outdated(items: &[UpdateItem]) -> bool {
+    items.iter().any(|i| matches!(i.verdict, Verdict::Outdated { .. }))
+}
+
+fn why_not_toggle(item: &UpdateItem) -> String {
+    let why = match (&item.error, &item.verdict) {
+        (Some(e), _) => e.clone(),
+        (None, Verdict::Unverified { reason }) => reason.clone(),
+        (None, Verdict::Current { .. }) => "already current".into(),
+        (None, Verdict::Outdated { .. }) => "no change proposed".into(),
+    };
+    format!("Cannot accept '{}': {why}", item.claim.subject)
+}
+
+impl UpdateFlow {
+    pub fn open(out_dir: &Path) -> Self {
+        let mut f = Self {
+            out_dir: out_dir.to_path_buf(),
+            screen: Screen::Pick { entries: Vec::new(), selected: 0 },
+            status: String::new(),
+        };
+        f.reload();
+        f
+    }
+
+    /// Back to the pick list, re-read from disk. Keeps the status unless there is news.
+    fn reload(&mut self) {
+        let entries = match list_entries(&self.out_dir) {
+            Ok(e) => e,
+            Err(e) => {
+                self.status = e;
+                Vec::new()
+            }
+        };
+        if entries.is_empty() && self.status.is_empty() {
+            self.status = format!("No skills found in {}", self.out_dir.display());
+        }
+        self.screen = Screen::Pick { entries, selected: 0 };
+    }
+
+    pub fn key(&mut self, key: Key) -> Effect {
+        match &mut self.screen {
+            Screen::Pick { entries, selected } => match key {
+                Key::Esc => return Effect::Exit,
+                Key::Up => *selected = selected.saturating_sub(1),
+                Key::Down => *selected = (*selected + 1).min(entries.len().saturating_sub(1)),
+                Key::Enter => match entries.get(*selected).map(|e| &e.loaded) {
+                    None => {}
+                    Some(Err(why)) => self.status = format!("Cannot update this skill: {why}"),
+                    Some(Ok(_)) => {
+                        self.status = ANALYZING.into();
+                        return Effect::Analyze;
+                    }
+                },
+                _ => {}
+            },
+            Screen::Review(s) => match key {
+                Key::Esc => {
+                    self.status.clear();
+                    self.reload();
+                }
+                Key::Up => s.selected = s.selected.saturating_sub(1),
+                Key::Down => s.selected = (s.selected + 1).min(s.items.len().saturating_sub(1)),
+                Key::Char(' ') => {
+                    if let Some(item) = s.items.get_mut(s.selected) {
+                        if item.change.is_some() {
+                            item.accepted = !item.accepted;
+                            self.status.clear();
+                        } else {
+                            self.status = why_not_toggle(item);
+                        }
+                    }
+                }
+                Key::Char('d') | Key::Enter => {
+                    if !has_outdated(&s.items) {
+                        self.status = NOTHING_TO_UPDATE.into();
+                    } else {
+                        match preview(&s.raw, &s.skill, &s.items) {
+                            Err(e) => self.status = format!("Cannot build the preview: {e}"),
+                            Ok((new_text, diff)) => {
+                                let Screen::Review(session) = std::mem::replace(
+                                    &mut self.screen,
+                                    Screen::Pick { entries: Vec::new(), selected: 0 },
+                                ) else {
+                                    unreachable!()
+                                };
+                                self.status.clear();
+                                self.screen = Screen::Diff { session, new_text, diff, scroll: 0 };
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Screen::Diff { session, new_text, scroll, .. } => match key {
+                Key::Esc => {
+                    let session = session.clone();
+                    self.status.clear();
+                    self.screen = Screen::Review(session);
+                }
+                Key::Up => *scroll = scroll.saturating_sub(1),
+                Key::Down => *scroll = scroll.saturating_add(1),
+                Key::Char('y') => {
+                    if !session.items.iter().any(|i| i.accepted && i.change.is_some()) {
+                        self.status = "No accepted changes; nothing written".into();
+                    } else {
+                        let path = session.path.clone();
+                        match save_text(&path, new_text) {
+                            Err(e) => self.status = format!("Cannot write {}: {e}", path.display()),
+                            Ok(()) => {
+                                self.status = format!("Updated {}", path.display());
+                                self.reload();
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            },
+        }
+        Effect::None
+    }
+
+    /// Run the analysis on the selected skill. `run` is `run_update` with real or fake deps.
+    pub fn analyze(&mut self, run: impl FnOnce(&Skill) -> Result<Vec<UpdateItem>, String>) {
+        let Screen::Pick { entries, selected } = &self.screen else { return };
+        let Some(Entry { path, loaded: Ok((skill, raw)) }) = entries.get(*selected) else { return };
+        match run(skill) {
+            Err(e) => self.status = format!("Analysis failed: {e}"),
+            Ok(items) => {
+                self.status = if has_outdated(&items) { String::new() } else { NOTHING_TO_UPDATE.into() };
+                self.screen = Screen::Review(Session {
+                    path: path.clone(),
+                    skill: skill.clone(),
+                    raw: raw.clone(),
+                    items,
+                    selected: 0,
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skillgen_update::patch::Change;
+    use skillgen_update::Claim;
+
+    const RAW: &str = "---\nname: demo\ndescription: \"Demo\"\nlicense: MIT\n---\n\nUse clap 3 for args.\n\nUse react 17 for UI.\n";
+
+    fn setup() -> (tempfile::TempDir, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("demo")).unwrap();
+        std::fs::create_dir_all(d.path().join("zbroken")).unwrap();
+        let p = d.path().join("demo/SKILL.md");
+        std::fs::write(&p, RAW).unwrap();
+        std::fs::write(d.path().join("zbroken/SKILL.md"), "no frontmatter").unwrap();
+        (d, p)
+    }
+
+    fn claim(subject: &str, text: &str) -> Claim {
+        Claim { text: text.into(), registry: "crates.io".into(), subject: subject.into(), stated_version: "3".into() }
+    }
+    fn outdated(subject: &str, text: &str, new: &str) -> UpdateItem {
+        let c = claim(subject, text);
+        UpdateItem {
+            claim: c.clone(),
+            verdict: Verdict::Outdated { latest: "4.6.10".into(), source_url: format!("https://crates.io/crates/{subject}"), note: None },
+            change: Some(Change { claim: c, old: text.into(), new: new.into(), source_url: format!("https://crates.io/crates/{subject}") }),
+            error: None,
+            accepted: true,
+        }
+    }
+    fn unverified(subject: &str) -> UpdateItem {
+        UpdateItem { claim: claim(subject, "x"), verdict: Verdict::Unverified { reason: "no source configured for 'x'".into() }, change: None, error: None, accepted: false }
+    }
+    fn items() -> Vec<UpdateItem> {
+        vec![
+            outdated("clap", "Use clap 3 for args.", "Use clap 4 for args."),
+            unverified("tokio"),
+            outdated("react", "Use react 17 for UI.", "Use react 19 for UI."),
+        ]
+    }
+    fn reviewing(dir: &Path, items: Vec<UpdateItem>) -> UpdateFlow {
+        let mut f = UpdateFlow::open(dir);
+        assert_eq!(f.key(Key::Enter), Effect::Analyze);
+        assert_eq!(f.status, ANALYZING);
+        f.analyze(|s| { assert_eq!(s.name, "demo"); Ok(items) });
+        assert!(matches!(f.screen, Screen::Review(_)), "{:?}", f.status);
+        f
+    }
+    fn session(f: &UpdateFlow) -> &Session {
+        match &f.screen { Screen::Review(s) => s, Screen::Diff { session, .. } => session, _ => panic!("no session") }
+    }
+
+    #[test]
+    fn start_menu_maps_keys() {
+        assert_eq!(start_choice(Key::Char('c')), Some(StartChoice::Create));
+        assert_eq!(start_choice(Key::Char('u')), Some(StartChoice::Update));
+        assert_eq!(start_choice(Key::Char('q')), Some(StartChoice::Quit));
+        assert_eq!(start_choice(Key::Esc), Some(StartChoice::Quit));
+        assert_eq!(start_choice(Key::Char('x')), None);
+        assert_eq!(start_choice(Key::Enter), None);
+    }
+
+    #[test]
+    fn pick_lists_skills_shows_parse_errors_and_moves_selection() {
+        let (d, p) = setup();
+        let mut f = UpdateFlow::open(d.path());
+        let Screen::Pick { entries, selected } = &f.screen else { panic!() };
+        assert_eq!((entries.len(), *selected), (2, 0));
+        assert_eq!(entries[0].path, p);
+        assert!(entry_row(&entries[0]).contains("demo") && entry_row(&entries[0]).contains("Demo"));
+        assert!(entries[1].loaded.is_err());
+        assert!(entry_row(&entries[1]).contains("malformed"), "{}", entry_row(&entries[1]));
+        f.key(Key::Down);
+        f.key(Key::Down); // clamps at the end
+        assert!(matches!(f.screen, Screen::Pick { selected: 1, .. }));
+        assert_eq!(f.key(Key::Enter), Effect::None, "a broken skill cannot be analyzed");
+        assert!(f.status.contains("malformed"), "{}", f.status);
+        f.key(Key::Up);
+        f.key(Key::Up);
+        assert!(matches!(f.screen, Screen::Pick { selected: 0, .. }));
+        assert_eq!(f.key(Key::Esc), Effect::Exit);
+    }
+
+    #[test]
+    fn empty_dir_says_so_and_enter_does_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let mut f = UpdateFlow::open(&d.path().join("missing"));
+        assert!(f.status.contains("No skills found"), "{}", f.status);
+        assert_eq!(f.key(Key::Enter), Effect::None);
+    }
+
+    #[test]
+    fn analysis_error_stays_on_pick_with_the_message() {
+        let (d, _) = setup();
+        let mut f = UpdateFlow::open(d.path());
+        f.key(Key::Enter);
+        f.analyze(|_| Err("LLM_API_KEY is not set".into()));
+        assert!(matches!(f.screen, Screen::Pick { .. }));
+        assert!(f.status.contains("LLM_API_KEY is not set"));
+    }
+
+    #[test]
+    fn rows_show_flag_subject_versions_verdict_and_source_or_reason() {
+        let mut it = items();
+        let row = item_row(&it[0]);
+        for needle in ["[x]", "clap", "3 -> 4.6.10", "outdated", "https://crates.io/crates/clap"] {
+            assert!(row.contains(needle), "{row} lacks {needle}");
+        }
+        it[0].accepted = false;
+        assert!(item_row(&it[0]).starts_with("[ ]"));
+        let row = item_row(&it[1]);
+        assert!(row.contains("unverified") && row.contains("no source configured"), "{row}");
+        it[0].change = None;
+        it[0].error = Some("model down".into());
+        assert!(item_row(&it[0]).contains("model down"));
+    }
+
+    #[test]
+    fn toggle_only_items_with_a_change() {
+        let (d, _) = setup();
+        let mut f = reviewing(d.path(), items());
+        assert_eq!(f.status, "");
+        f.key(Key::Char(' '));
+        assert!(!session(&f).items[0].accepted);
+        f.key(Key::Char(' '));
+        assert!(session(&f).items[0].accepted);
+        f.key(Key::Down);
+        f.key(Key::Char(' '));
+        assert!(!session(&f).items[1].accepted, "no change, cannot be accepted");
+        assert!(f.status.contains("no source configured"), "{}", f.status);
+        f.key(Key::Down);
+        f.key(Key::Down);
+        assert_eq!(session(&f).selected, 2);
+    }
+
+    #[test]
+    fn diff_then_confirm_writes_only_accepted_changes() {
+        let (d, p) = setup();
+        let mut f = reviewing(d.path(), items());
+        f.key(Key::Down);
+        f.key(Key::Down);
+        f.key(Key::Char(' ')); // reject react
+        f.key(Key::Char('d'));
+        let Screen::Diff { new_text, diff, .. } = &f.screen else { panic!("{}", f.status) };
+        assert!(new_text.contains("license: MIT") && new_text.contains("clap 4") && new_text.contains("react 17"));
+        assert!(diff.contains(&DiffLine::Removed("Use clap 3 for args.".into())));
+        assert!(diff.contains(&DiffLine::Added("Use clap 4 for args.".into())));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), RAW, "nothing written before y");
+        f.key(Key::Char('y'));
+        assert_eq!(f.status, format!("Updated {}", p.display()));
+        let written = std::fs::read_to_string(&p).unwrap();
+        assert!(written.contains("Use clap 4 for args.") && written.contains("Use react 17 for UI.") && written.contains("license: MIT"));
+        assert!(matches!(f.screen, Screen::Pick { .. }));
+    }
+
+    #[test]
+    fn esc_from_diff_goes_back_without_writing() {
+        let (d, p) = setup();
+        let mut f = reviewing(d.path(), items());
+        f.key(Key::Enter);
+        assert!(matches!(f.screen, Screen::Diff { .. }));
+        for k in [Key::Down, Key::Char('n'), Key::Char('x'), Key::Esc] { f.key(k); }
+        assert!(matches!(f.screen, Screen::Review(_)));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), RAW);
+        assert_eq!(f.key(Key::Esc), Effect::None);
+        assert!(matches!(f.screen, Screen::Pick { .. }));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), RAW);
+    }
+
+    #[test]
+    fn nothing_outdated_says_so_and_never_writes() {
+        let (d, p) = setup();
+        let mut f = reviewing(d.path(), vec![unverified("tokio")]);
+        assert_eq!(f.status, NOTHING_TO_UPDATE);
+        for k in [Key::Char('d'), Key::Enter, Key::Char('y'), Key::Char(' ')] { f.key(k); }
+        assert!(matches!(f.screen, Screen::Review(_)), "no diff when nothing is outdated");
+        let f2 = reviewing(d.path(), vec![]);
+        assert_eq!(f2.status, NOTHING_TO_UPDATE);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), RAW);
+    }
+
+    #[test]
+    fn confirming_with_nothing_accepted_writes_nothing() {
+        let (d, p) = setup();
+        let mut f = reviewing(d.path(), items());
+        f.key(Key::Char(' '));
+        f.key(Key::Down);
+        f.key(Key::Down);
+        f.key(Key::Char(' '));
+        f.key(Key::Char('d'));
+        f.key(Key::Char('y'));
+        assert!(f.status.contains("nothing written"), "{}", f.status);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), RAW);
+    }
+}
