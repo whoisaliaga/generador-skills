@@ -21,7 +21,7 @@ Update mode and market research follow after the MVP.
 - T7 S5: load dotenv file at startup, shell vars win — inline — commit: b01c9c7
 - T5a S6,S8: `skillgen-research` crate: `Source` trait + registry sources (crates.io, npm, PyPI, GitHub Releases, endoflife.date), base URLs injectable, tested with a local mock server — inline — commit: 5fce1fc
 - T5b S8: claims: LLM extracts claims as JSON, verifier classifies current/outdated/unverified against sources — inline — commit: 2d49cb4
-- T5c S7,S8: minimal patch generation + line diff — inline — commit: pending
+- T5c S7,S8: minimal patch generation + line diff — inline — commit: 36bbfc9
 - T5d S3,S7: TUI update mode (pick existing skill, per-change accept/reject with source, confirm before write) — inline — commit: pending
 - T5e S6: Tavily web search source (key `TAVILY_API_KEY`, user is registering) — inline — commit: pending
 
