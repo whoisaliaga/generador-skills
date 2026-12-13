@@ -5,3 +5,15 @@ members = ["crates/*"]
 [workspace.package]
 edition = "2021"
 version = "0.1.0"
+# `Option::is_none_or` (used by the linter) is stable since 1.82.
+rust-version = "1.82"
+license = "Apache-2.0"
+repository = "https://github.com/whoisaliaga/generador-skills"
+homepage = "https://github.com/whoisaliaga/generador-skills"
+authors = ["whoisaliaga"]
+
+# Smaller, faster release binaries for the downloads.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
