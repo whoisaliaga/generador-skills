@@ -2,6 +2,8 @@
 //! Only version-like claims that a registry can confirm are checked. Anything else stays
 //! untouched, and nothing is called outdated without a source URL.
 use skillgen_core::Skill;
+pub mod patch;
+
 use skillgen_research::{Finding, Source};
 
 /// Registry names the LLM must use; they equal `Source::name()`.
