@@ -1,2 +1,4 @@
 /target
 .env
+# Your local settings; copy skillgen.toml.example to start.
+/skillgen.toml

@@ -1,4 +1,4 @@
-# skillgen settings. The API key does NOT go here: export LLM_API_KEY in your shell.
+# Example settings. Copy to ./skillgen.toml (this project folder) or to your user config folder as config.toml.
 # Environment variables (SKILLGEN_OUT_DIR, LLM_API_MODEL, LLM_API_BASE_URL) override this file.
 
 # Where skills are saved as <out_dir>/<name>/SKILL.md. Point it at the folder Pi reads skills from.
