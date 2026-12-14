@@ -73,6 +73,52 @@ describe('Skills page', () => {
     expect(mocks.api.stale).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps the server summary when at least one skill was checked', async () => {
+    renderSkills();
+    expect(await screen.findByText(staleFixture.summary.text)).toBeVisible();
+    expect(
+      screen.queryByText('No skills have been checked yet. Press Check for updates.'),
+    ).toBeNull();
+  });
+
+  it('replaces the server summary with a neutral message when every skill is unknown', async () => {
+    const unknown = skillsFixture.map((skill) => ({
+      ...skill,
+      stale: { ...skill.stale, state: 'unknown' as const, checked_at: null, outdated: [] },
+    }));
+    const serverText = '0 skills may be outdated.';
+    mocks.api.skills.mockResolvedValueOnce(unknown);
+    mocks.api.stale.mockResolvedValueOnce({
+      statuses: unknown.map((skill) => skill.stale),
+      summary: { text: serverText, outdated_skills: 0 },
+    });
+    renderSkills();
+    expect(
+      await screen.findByText('No skills have been checked yet. Press Check for updates.'),
+    ).toBeVisible();
+    expect(screen.queryByText(serverText)).toBeNull();
+  });
+
+  it('localises the neutral summary in Spanish', async () => {
+    const unknown = skillsFixture.map((skill) => ({
+      ...skill,
+      stale: { ...skill.stale, state: 'unknown' as const, checked_at: null, outdated: [] },
+    }));
+    mocks.api.skills.mockResolvedValueOnce(unknown);
+    mocks.api.stale.mockResolvedValueOnce({
+      statuses: unknown.map((skill) => skill.stale),
+      summary: { text: '0 skills may be outdated.', outdated_skills: 0 },
+    });
+    render(
+      <I18nProvider initialLang="es">
+        <SkillsPage />
+      </I18nProvider>,
+    );
+    expect(
+      await screen.findByText('Todavía no se ha comprobado ninguna skill. Pulsa Buscar actualizaciones.'),
+    ).toBeVisible();
+  });
+
   it('shows an empty state when no skill is installed', async () => {
     mocks.api.skills.mockResolvedValueOnce([]);
     mocks.api.stale.mockResolvedValueOnce({ statuses: [], summary: { text: '', outdated_skills: 0 } });

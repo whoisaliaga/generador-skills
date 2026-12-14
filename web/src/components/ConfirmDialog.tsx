@@ -9,6 +9,7 @@ interface Props {
   confirmLabel: string;
   cancelLabel?: string;
   danger?: boolean;
+  busy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -25,6 +26,7 @@ export function ConfirmDialog({
   confirmLabel,
   cancelLabel,
   danger,
+  busy = false,
   onConfirm,
   onCancel,
 }: Props) {
@@ -54,12 +56,13 @@ export function ConfirmDialog({
         </h2>
         {children ? <div className="modal__body">{children}</div> : null}
         <div className="modal__actions">
-          <button type="button" className="btn" onClick={onCancel}>
+          <button type="button" className="btn" disabled={busy} onClick={onCancel}>
             {cancelLabel ?? t('common.cancel')}
           </button>
           <button
             type="button"
             className={danger ? 'btn btn--danger' : 'btn btn--primary'}
+            disabled={busy}
             onClick={onConfirm}
             ref={confirmRef}
           >

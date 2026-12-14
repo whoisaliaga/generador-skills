@@ -134,7 +134,7 @@ a {
 
 .header {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 0.75rem 1.25rem;
   padding: 0.75rem 1.25rem;
@@ -164,11 +164,12 @@ a {
 
 .nav {
   flex: 1 1 auto;
+  min-width: 0;
 }
 
 .nav__links {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 0.25rem 0.75rem;
   list-style: none;
   margin: 0;
@@ -192,6 +193,12 @@ a {
   background: var(--surface-2);
   color: var(--text);
   font-weight: 600;
+}
+
+/* The selector stays right-aligned on the same row as the nav. */
+.lang {
+  flex: 0 0 auto;
+  margin-left: auto;
 }
 
 .lang__select,
@@ -222,6 +229,16 @@ textarea {
   border-top: 1px solid var(--border);
   padding: 0.75rem 1.25rem;
   font-size: 0.85rem;
+}
+
+@media (max-width: 720px) {
+  .header {
+    flex-wrap: wrap;
+  }
+
+  .nav__links {
+    flex-wrap: wrap;
+  }
 }
 
 @media (max-width: 700px) {
@@ -333,6 +350,15 @@ textarea {
 .btn--small {
   padding: 0.25rem 0.55rem;
   font-size: 0.9rem;
+}
+
+/* A finished action: disabled, but reads as done rather than unavailable. */
+.btn--done:disabled {
+  opacity: 1;
+  border-color: var(--ok);
+  background: var(--ok-bg);
+  color: var(--ok);
+  cursor: default;
 }
 
 /* Chips */

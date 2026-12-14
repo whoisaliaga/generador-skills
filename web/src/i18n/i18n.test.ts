@@ -10,6 +10,13 @@ describe('i18n dictionaries', () => {
     expect(esKeys).toEqual(enKeys);
   });
 
+  it('have the strings the applied and unchecked states need', () => {
+    for (const key of ['update.appliedDone', 'skills.summaryUnknown'] as const) {
+      expect(en[key], key).toBeTruthy();
+      expect(es[key], key).toBeTruthy();
+    }
+  });
+
   it('have no empty values', () => {
     for (const [key, value] of [...Object.entries(en), ...Object.entries(es)]) {
       expect(value.trim(), key).not.toBe('');

@@ -196,6 +196,41 @@ describe('Create page', () => {
     expect(await screen.findByText(saveResultFixture.path)).toBeVisible();
   });
 
+  it('sends only one save when Overwrite is clicked twice', async () => {
+    queue(interview, proposal, createResultFixture);
+    let release: (value: typeof saveResultFixture) => void = () => {};
+    mocks.api.saveSkill
+      .mockRejectedValueOnce(new ApiError('conflict', 'skill already exists', 409))
+      .mockImplementationOnce(() => new Promise<typeof saveResultFixture>((resolve) => {
+        release = resolve;
+      }));
+    const user = userEvent.setup();
+    renderCreate();
+    await reachPreview(user);
+    await user.click(screen.getByRole('button', { name: 'Save skill' }));
+    const overwrite = await screen.findByRole('button', { name: 'Overwrite' });
+    await user.dblClick(overwrite);
+    // One request for the conflict, one for the accepted overwrite: never two.
+    expect(mocks.api.saveSkill).toHaveBeenCalledTimes(2);
+    release(saveResultFixture);
+    expect(await screen.findByText(saveResultFixture.path)).toBeVisible();
+  });
+
+  it('disables Save skill while the request is in flight', async () => {
+    queue(interview, proposal, createResultFixture);
+    let release: (value: typeof saveResultFixture) => void = () => {};
+    mocks.api.saveSkill.mockImplementationOnce(() => new Promise<typeof saveResultFixture>((resolve) => {
+      release = resolve;
+    }));
+    const user = userEvent.setup();
+    renderCreate();
+    await reachPreview(user);
+    await user.click(screen.getByRole('button', { name: 'Save skill' }));
+    expect(screen.getByRole('button', { name: 'Save skill' })).toBeDisabled();
+    release(saveResultFixture);
+    expect(await screen.findByText(saveResultFixture.path)).toBeVisible();
+  });
+
   it('disables the running step and cancels the job on request', async () => {
     mocks.runJob.mockImplementation(
       (_start: unknown, _onProgress: unknown, options: { signal?: AbortSignal }) =>

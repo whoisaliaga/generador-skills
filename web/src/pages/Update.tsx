@@ -25,6 +25,8 @@ export function UpdatePage({ name }: { name: string }) {
     setError(null);
     setConflict(false);
     setApplied(null);
+    setAnalysis(null);
+    setSelected(new Set());
     setProgress([]);
     setRunning(true);
     const controller = new AbortController();
@@ -50,7 +52,7 @@ export function UpdatePage({ name }: { name: string }) {
   }
 
   async function apply() {
-    if (!analysis) return;
+    if (!analysis || applied) return;
     const accepted = analysis.items
       .filter((item) => item.changed && selected.has(item.id))
       .map((item) => item.id);
@@ -202,15 +204,40 @@ export function UpdatePage({ name }: { name: string }) {
                   </tbody>
                 </table>
                 <div className="actions">
-                  <button
-                    type="button"
-                    className="btn btn--primary"
-                    disabled={acceptedCount === 0 || applying}
-                    onClick={() => void apply()}
-                  >
-                    {t('update.apply')}
-                  </button>
-                  {acceptedCount === 0 ? <p className="muted">{t('update.nothingSelected')}</p> : null}
+                  {applied ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn--primary btn--done"
+                        disabled
+                        aria-disabled="true"
+                      >
+                        {t('update.appliedDone')}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={running}
+                        onClick={() => void analyze()}
+                      >
+                        {t('update.reanalyze')}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn--primary"
+                        disabled={acceptedCount === 0 || applying}
+                        onClick={() => void apply()}
+                      >
+                        {t('update.apply')}
+                      </button>
+                      {acceptedCount === 0 ? (
+                        <p className="muted">{t('update.nothingSelected')}</p>
+                      ) : null}
+                    </>
+                  )}
                 </div>
               </>
             )}

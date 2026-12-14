@@ -118,4 +118,33 @@ describe('Update page', () => {
     expect(await screen.findByText('1 change(s) applied.')).toBeVisible();
     expect(screen.getByText(/Run \/reload in your Pi session/)).toBeVisible();
   });
+
+  it('marks Apply as done and never sends a second apply', async () => {
+    const user = userEvent.setup();
+    renderUpdate();
+    await analyze(user);
+    await user.click(screen.getByRole('button', { name: 'Apply selected changes' }));
+    expect(await screen.findByText('1 change(s) applied.')).toBeVisible();
+
+    const done = screen.getByRole('button', { name: 'Applied' });
+    expect(done).toBeDisabled();
+    expect(done).toHaveAttribute('aria-disabled', 'true');
+    await user.click(done);
+    expect(mocks.api.applyUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the finished analysis when Analyze again is pressed', async () => {
+    const user = userEvent.setup();
+    renderUpdate();
+    await analyze(user);
+    await user.click(screen.getByRole('button', { name: 'Apply selected changes' }));
+    await screen.findByText('1 change(s) applied.');
+
+    // The second analysis never settles, so the old review must already be gone.
+    mocks.runJob.mockImplementation(() => new Promise(() => {}));
+    await user.click(screen.getByRole('button', { name: 'Analyze again' }));
+    await waitFor(() => expect(screen.queryByText('Claims')).toBeNull());
+    expect(screen.queryByText('clap')).toBeNull();
+    expect(screen.queryByText('1 change(s) applied.')).toBeNull();
+  });
 });

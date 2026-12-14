@@ -51,6 +51,13 @@ export function SkillsPage() {
   if (error) return <p className="alert alert--error">{error}</p>;
   if (!skills) return <p className="muted">{t('common.loading')}</p>;
 
+  // The server summary can read as stale when nothing has ever been checked;
+  // show a neutral prompt whenever every skill is still unknown.
+  const nothingChecked =
+    overview !== null &&
+    overview.statuses.length > 0 &&
+    overview.statuses.every((status) => status.state === 'unknown');
+
   return (
     <div className="page">
       <header className="page__head">
@@ -61,7 +68,7 @@ export function SkillsPage() {
       {overview ? (
         <section className="card" aria-labelledby="stale-summary">
           <h2 id="stale-summary">{t('skills.summary')}</h2>
-          <p>{overview.summary.text}</p>
+          <p>{nothingChecked ? t('skills.summaryUnknown') : overview.summary.text}</p>
           <button type="button" className="btn" disabled={running} onClick={() => void refresh()}>
             {running ? t('skills.refreshing') : t('skills.refresh')}
           </button>

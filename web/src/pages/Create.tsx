@@ -53,6 +53,8 @@ export function CreatePage() {
   const [conflictFindings, setConflictFindings] = useState<LintFinding[]>([]);
   const [triggerDraft, setTriggerDraft] = useState('');
   const controllerRef = useRef<AbortController | null>(null);
+  // A ref, not state: two clicks in the same tick must see the first save.
+  const savingRef = useRef(false);
 
   async function run<T>(start: () => Promise<JobStart>, apply: (result: T) => void) {
     setError(null);
@@ -146,7 +148,8 @@ export function CreatePage() {
   }
 
   async function save(overwrite: boolean, confirmErrors: boolean) {
-    if (!proposal || !preview) return;
+    if (!proposal || !preview || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setError(null);
     try {
@@ -169,6 +172,7 @@ export function CreatePage() {
         setError(errorText(failure, t));
       }
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
@@ -282,6 +286,7 @@ export function CreatePage() {
                     </label>
                     <textarea
                       id={`answer-${question.id}`}
+                      aria-label={t('create.answerLabel', { question: question.question })}
                       rows={2}
                       value={answers[question.id] ?? ''}
                       onChange={(event) =>
@@ -483,6 +488,7 @@ export function CreatePage() {
         title={t('create.overwriteTitle')}
         confirmLabel={t('create.overwriteOk')}
         danger
+        busy={saving}
         onConfirm={() => void save(true, false)}
         onCancel={() => setDialog(null)}
       >
@@ -494,6 +500,7 @@ export function CreatePage() {
         title={t('create.saveAnywayTitle')}
         confirmLabel={t('create.saveAnywayOk')}
         danger
+        busy={saving}
         onConfirm={() => void save(false, true)}
         onCancel={() => setDialog(null)}
       >
