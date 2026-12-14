@@ -22,6 +22,7 @@ Update mode and market research follow after the MVP.
 - S18: "necesito que la IA me ayude a crear, es decir, no debemos asegurarnos que el usuario vaya escribir correctamente la skills" — guided creation: the AI interviews the user from a rough idea, proposes name, trigger phrases and content; the user only confirms or adjusts.
 - S19: "tambien debe notificar cuando una skill debe actualizarce" — staleness check across installed skills with a notification (TUI banner, `skillgen stale`, optional desktop notice and scheduled run); re-checks must not spend LLM tokens each time.
 - S20: "soporte para usar la suscripción de claude, opencode go o chat gpt como modelos de ia" — selectable AI provider: OpenAI-compatible HTTP (LLM API, OpenCode Go) and the user's own installed vendor CLIs (`claude`, `codex`); credentials of a subscription are never read, copied or stored by skillgen.
+- S21: "Si usamos para que tenga una interfaz web con react y que puedas trabajar desde esa interfaz" — local web interface (`skillgen serve`, 127.0.0.1 only, React app embedded in the binary) covering setup with explanations, AI-guided creation, update review and staleness; shares the engines and the JSON contract in docs/web-api.md; user chose "Local, pero priorizarla ya".
 - S7: Update mode shows a diff and asks confirmation before writing — post-MVP.
 
 ## Tasks
@@ -56,6 +57,10 @@ Update mode and market research follow after the MVP.
 - T17 S18: AI-guided creation (interview, proposal, review) in TUI and CLI — worker — commit: pending
 - T18 S19: staleness: claim cache, `skillgen stale`, TUI banner, optional notification — worker — commit: pending
 
+- T19 S21: API contract and security model (docs/web-api.md) — inline — commit: pending
+- T20 S21: React + Vite + TypeScript frontend in web/ against the contract, with a mock server and tests — worker — commit: pending
+- T21 S21: Rust server (module in crates/skillgen), embedded assets, `skillgen serve`, token/Host/Origin/CSP defences, jobs, endpoints — worker (after T15) — commit: pending
+
 ## Log
 - L1: "Quier elaborar un proyecto para generar skills segun mis necesidades, debe ser en terminal (rust como base), que segun mi preferencia, me cree la skills o me actualice una skill segun el estado actual del mercado."
 - L2: Answers: Multi-formato; Ambas; Llamando a un LLM (API); TUI interactiva (ratatui).
@@ -70,3 +75,4 @@ Update mode and market research follow after the MVP.
 - L11: "Toma la mejor desición posible. La de mejor ingieneria. Quiero tener un proyecto listo, no solamente para usarlo yo, sino para que cualquiera pueda usarlo. Y que sea sencillo de descargar." — user delegates engineering decisions; goal: public-ready and easy to download.
 - L12: "Ya me gustaria que el pegado de las api y token sea mediante la terminal, y qué explique por qué se usan esas herramientas? Me entiendes? Ahora yo necesito que la IA me ayude a crear, es decir, no debemos asegurarnos que el usuario vaya escribir correctamente la skills, y tambien debe notificar cuando una skill debe actualizarce. Además, tambien debe dar el soporte para usar la suscripción de claude, opencode go o chat gpt como modelos de ia." then "Listo, avisame cualquier cosa".
 - L13: Research (official docs): Anthropic forbids third-party apps from routing requests through Claude plan credentials or storing/intermediating them, but allows the end user running the unmodified `claude` binary with their own login; supported headless route is `claude -p --tools "" --output-format json`, login check `claude auth status`. ChatGPT: sanctioned third-party route is Sign in with ChatGPT (not open to a Rust CLI); `codex exec` with the user's own login is the pragmatic route and a ToS grey zone, so it ships as an opt-in with a notice. OpenCode Go is plain HTTP: base `https://opencode.ai/inference/go/openai`, key `oc_sk_...`, required header `x-opencode-session`. Local machine: `claude` 2.1.339 and `opencode` installed, `codex` not.
+- L14: "Si usamos para que tenga una interfaz web con react y que puedas trabajar desde esa interfaz. Te parece la idea?" — answered with local-only recommendation; user chose "Local, pero priorizarla ya" (value local_now).
