@@ -658,6 +658,10 @@ fn main() -> std::io::Result<()> {
             let code = skillgen_tui::web::serve(port, no_open);
             std::process::exit(code)
         }
+        Ok((check::Cmd::Setup, _json)) => {
+            let code = skillgen_tui::setup::run_cli();
+            std::process::exit(code)
+        }
         Ok((check::Cmd::Init { force }, json)) => {
             let code = userconfig::run_init(force, json, |k| std::env::var(k).ok(), out, err);
             std::process::exit(code)

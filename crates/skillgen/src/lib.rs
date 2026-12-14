@@ -7,6 +7,7 @@ pub mod check;
 pub mod cli;
 pub mod json;
 pub mod lint_cmd;
+pub mod setup;
 pub mod update;
 pub mod userconfig;
 pub mod web;

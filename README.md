@@ -41,14 +41,17 @@ Check it worked: `skillgen --version`.
 ## Quick start
 
 ```bash
-skillgen init              # 1. creates your config folder and a private `credentials` file
-                           # 2. open the file `init` printed and set LLM_API_KEY=...
-skillgen check --live      # 3. confirms every key is accepted (never prints a key)
-skillgen                   # 4. the interactive UI: c = create, u = update
-skillgen serve             # 5. the same features in a local web app (127.0.0.1 only)
+skillgen setup             # 1. the guided wizard: explains each tool, asks for the keys with
+                           #    hidden input, saves them privately and offers to test them
+skillgen check --live      # 2. confirms every key is accepted (never prints a key)
+skillgen                   # 3. the interactive UI: c = create, u = update
+skillgen serve             # 4. the same features in a local web app (127.0.0.1 only)
 ```
 
-`skillgen init` prints the path of the `credentials` file. Any OpenAI-compatible gateway works for
+`skillgen init` is the non-interactive alternative: it only creates the config folder and a
+private `credentials` file for you to edit by hand.
+
+The wizard prints the path of the `credentials` file. Any OpenAI-compatible gateway works for
 `LLM_API_KEY` (the default is `https://api.llmapi.ai`). You can also use your own Claude
 subscription or OpenAI Codex login through the vendor CLIs: set `SKILLGEN_PROVIDER=claude-cli` (or
 `codex-cli`) and no API key is needed. See [Choosing the AI](docs/reference.md#choosing-the-ai). `TAVILY_API_KEY` (web search) and `GITHUB_TOKEN`
@@ -67,7 +70,8 @@ session to pick up a new one.
 | `skillgen suggest <path>` | topics the skill is missing, each with a source (never edits the skill) |
 | `skillgen lint <path>` | validate a skill against the Pi loader and the Gentle style guide |
 | `skillgen check [--live]` | diagnose keys and settings without printing a secret |
-| `skillgen init [--force]` | create the user config folder |
+| `skillgen setup` | guided terminal wizard: explanations, hidden input, validation, live test |
+| `skillgen init [--force]` | create the user config folder (non-interactive) |
 | `skillgen serve [--port N] [--no-open]` | local web interface on `127.0.0.1` (the printed link carries a per-run token) |
 | `--json` | with the commands above: one machine-readable object on stdout |
 

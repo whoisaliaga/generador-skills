@@ -13,7 +13,7 @@ pub const KEYS: [&str; 3] = ["LLM_API_KEY", "TAVILY_API_KEY", "GITHUB_TOKEN"];
 pub const DEFAULT_TAVILY_URL: &str = "https://api.tavily.com";
 pub const DEFAULT_GITHUB_URL: &str = "https://api.github.com";
 pub const LIVE_TIMEOUT: Duration = Duration::from_secs(8);
-pub const USAGE: &str = "usage:\n  skillgen                 start the interactive TUI\n  skillgen check           diagnose secrets and settings (never prints secret values)\n  skillgen check --live    also ask each service whether it accepts the key (spends 1 Tavily credit)\n  skillgen lint <path>     lint a SKILL.md or skill folder (exit 0 ok/warnings, 1 errors, 2 usage/unreadable)\n  skillgen create --name <n> --purpose <text> [--stack <s>] [--level <l>] [--language <lang>]\n                  [--out <dir>] [--overwrite] [--dry-run]\n                           generate a skill without the TUI; never writes when lint finds errors\n                           (exit 0 written/dry run ok, 1 runtime failure, 2 usage/validation)\n  skillgen update <path> [--yes]\n                           check a SKILL.md or skill folder against the registries and show the diff;\n                           writes only with --yes (exit 0 ok, 1 runtime failure, 2 usage/unreadable)\n  skillgen suggest <path>  report up to 5 topics the market covers and the skill does not, each with a\n                           search-result URL (needs TAVILY_API_KEY); never edits the skill\n                           (exit 0 ok, 1 runtime failure, 2 usage/unreadable)\n  skillgen serve [--port N] [--no-open]\n                           start the local web interface on 127.0.0.1 only (default port 4747,\n                           random free port when busy); prints the link that carries the session\n                           token (exit 0 ok, 1 startup failure, 2 usage)\n  skillgen init [--force]\n                           create the user config directory with a commented config.toml and a\n                           private credentials file; existing files are kept unless --force\n                           (exit 0 ok, 1 I/O failure or no config dir, 2 usage)\n  skillgen --version | -V  print the version and exit 0 (no config file is read)
+pub const USAGE: &str = "usage:\n  skillgen                 start the interactive TUI\n  skillgen check           diagnose secrets and settings (never prints secret values)\n  skillgen check --live    also ask each service whether it accepts the key (spends 1 Tavily credit)\n  skillgen lint <path>     lint a SKILL.md or skill folder (exit 0 ok/warnings, 1 errors, 2 usage/unreadable)\n  skillgen create --name <n> --purpose <text> [--stack <s>] [--level <l>] [--language <lang>]\n                  [--out <dir>] [--overwrite] [--dry-run]\n                           generate a skill without the TUI; never writes when lint finds errors\n                           (exit 0 written/dry run ok, 1 runtime failure, 2 usage/validation)\n  skillgen update <path> [--yes]\n                           check a SKILL.md or skill folder against the registries and show the diff;\n                           writes only with --yes (exit 0 ok, 1 runtime failure, 2 usage/unreadable)\n  skillgen suggest <path>  report up to 5 topics the market covers and the skill does not, each with a\n                           search-result URL (needs TAVILY_API_KEY); never edits the skill\n                           (exit 0 ok, 1 runtime failure, 2 usage/unreadable)\n  skillgen serve [--port N] [--no-open]\n                           start the local web interface on 127.0.0.1 only (default port 4747,\n                           random free port when busy); prints the link that carries the session\n                           token (exit 0 ok, 1 startup failure, 2 usage)\n  skillgen init [--force]\n                           create the user config directory with a commented config.toml and a\n                           private credentials file; existing files are kept unless --force\n                           (exit 0 ok, 1 I/O failure or no config dir, 2 usage)\n  skillgen setup           guided wizard: explains why each tool and key is used, asks for the\n                           values with hidden input, validates and saves them, then offers to\n                           verify them (needs an interactive terminal; exit 0 ok, 1 runtime\n                           failure, 2 no interactive terminal or usage, 130 cancelled)\n  skillgen --version | -V  print the version and exit 0 (no config file is read)
   skillgen --help | -h     print this usage on stdout and exit 0 (also: skillgen help)
   --json                   with create, update, suggest, lint, check or init (before or after its\n                           arguments): print exactly one JSON object (schema skillgen/1) on\n                           stdout, human text on stderr; exit codes do not change";
 pub const TAVILY_NOTICE: &str =
@@ -31,6 +31,7 @@ pub enum Cmd {
     Update { path: String, yes: bool },
     Suggest { path: String },
     Init { force: bool },
+    Setup,
     Serve { port: u16, no_open: bool },
 }
 
@@ -70,6 +71,7 @@ pub fn parse_args(args: &[String]) -> Result<Cmd, &'static str> {
             .ok_or(USAGE),
         ["init"] => Ok(Cmd::Init { force: false }),
         ["init", "--force"] => Ok(Cmd::Init { force: true }),
+        ["setup"] => Ok(Cmd::Setup),
         ["serve"] => Ok(Cmd::Serve {
             port: crate::web::DEFAULT_PORT,
             no_open: false,
@@ -111,7 +113,7 @@ pub fn parse_invocation(args: &[String]) -> Result<(Cmd, bool), &'static str> {
             let rest: Vec<String> = args.iter().filter(|a| *a != "--json").cloned().collect();
             match parse_args(&rest)? {
                 // Neither has a JSON form: a usage error, so nothing is printed on stdout.
-                Cmd::Tui | Cmd::Version | Cmd::Help | Cmd::Serve { .. } => Err(USAGE),
+                Cmd::Tui | Cmd::Version | Cmd::Help | Cmd::Setup | Cmd::Serve { .. } => Err(USAGE),
                 cmd => Ok((cmd, true)),
             }
         }

@@ -187,6 +187,63 @@ command prints which files it created or kept, then the next steps: edit the cre
 run `skillgen check --live`. Exit codes: `0` ok, `1` I/O failure or no resolvable config
 directory, `2` usage.
 
+## Guided setup: `skillgen setup`
+
+```bash
+skillgen setup
+```
+
+A wizard for a first run. It needs an interactive terminal (stdin **and** stdout are terminals);
+with a pipe or a redirect it prints this on stderr and exits `2` without creating or writing
+anything:
+
+```text
+skillgen setup needs an interactive terminal; use `skillgen init` and edit the credentials file, or export the variables
+```
+
+`setup --json` is a usage error (exit `2`): an interactive wizard has no JSON form.
+
+Every step prints a short heading, then a plain explanation of why that tool is used, then the
+prompt. Enter accepts the default, and Ctrl-C or Esc cancels. A cancellation exits `130` and
+writes nothing from the current step; the steps already saved stay saved. Exit codes: `0` done
+(verified or declined), `1` a runtime failure or a required value abandoned after three attempts,
+`2` no interactive terminal or a usage error, `130` cancelled.
+
+1. **Welcome.** What skillgen needs, that nothing leaves the machine except the requests to the
+   services you pick, and where the files go: the config directory and its `credentials` file are
+   printed, and created with the same atomic private writers `skillgen init` uses (mode `0700` for
+   the directory, `0600` for the files). Existing files are kept.
+2. **Which AI should answer.** A numbered menu built from the same provider list the web interface
+   uses, each with its explanation; the default is the provider you already configured. Type a
+   number or the provider name. For `claude-cli`/`codex-cli` it prints the vendor notice, checks
+   that the program is on `PATH` (and, if you agree, runs `claude auth status` / `codex login
+   status`) and needs no key at all; a missing binary shows where to install it and lets you pick
+   another provider. `openai-compatible` also asks for the base URL (must start with `http://` or
+   `https://`); `opencode-go` notes that its key looks like `oc_sk_...`.
+3. **The AI key.** Shows the key's purpose and where to get it (the same text as `GET
+   /api/status`), then asks for the value with **hidden input**: no character, no asterisk, no
+   length is written to the screen. The value is validated with the same rules as the web API (not
+   empty, at most 512 characters, no whitespace, no quotes, no line break); a rejected value is
+   never repeated, only the rule is explained, and you get three attempts. A key that is already
+   set is shown only as `already set (N characters, from <origin>)` with a keep/replace question.
+   A saved key goes through `set_credential` (atomic, mode `0600`, other lines preserved).
+4. **Optional tools.** Tavily (web search: verifies the claims the registries cannot, powers
+   `skillgen suggest`, has a free tier and each search spends one credit) and a GitHub token
+   (optional, only raises the GitHub API rate limit from 60 to 5000 requests per hour, needs no
+   scopes). Enter alone skips either one and writes nothing for it.
+5. **Model and skills folder.** Shows the model default, the skills folder (`~/.agents/skills`, the
+   folder Pi reads) and lets you accept both with Enter or type another value. Only the keys you
+   actually set (`provider`, `model`, `base_url`, `out_dir`) are written to `config.toml` with
+   `write_config_atomic`; every other line and comment of the file is kept.
+6. **Verify.** Asks `Test the connections now? [Y/n]` (default yes). When a Tavily key is set it
+   warns first that the Tavily test spends one credit. It then runs the same checks as `skillgen
+   check --live` and prints `service: OK` or the detail for each one; a key is never printed.
+   Finally it summarises which files and key names were saved and says to run `skillgen`.
+
+Hidden input is read in raw mode with `ratatui::crossterm`: Backspace edits, Enter submits,
+Ctrl-C/Esc cancels, a bracketed paste (or Ctrl-V) of a key works and its line breaks are dropped,
+and raw mode is always restored by a guard, including on an early return or a panic.
+
 ## Choosing the AI
 
 `skillgen` can ask five different providers. Select one with `SKILLGEN_PROVIDER` (shell, `./.env`
