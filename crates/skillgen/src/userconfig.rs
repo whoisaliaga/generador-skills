@@ -156,6 +156,43 @@ pub fn config_dir_once() -> Option<PathBuf> {
         .clone()
 }
 
+/// Writes `path` atomically with `text`, creating it 0600 and never truncating a file that is
+/// already there when the write fails. Used for `config.toml` edits made by the web app.
+pub fn write_config_atomic(path: &Path, text: &str) -> Result<(), String> {
+    write_private(path, text)
+}
+
+/// Set (`Some`) or remove (`None`) one `KEY=VALUE` line in the credentials file, preserving every
+/// other line and comment. The file stays atomic and mode 0600, and the value is never logged.
+pub fn set_credential(path: &Path, name: &str, value: Option<&str>) -> Result<(), String> {
+    let existing = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => CREDENTIALS_TEMPLATE.to_string(),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let mut lines: Vec<String> = existing.lines().map(str::to_string).collect();
+    let is_key = |line: &str| {
+        line.strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('='))
+            .is_some()
+    };
+    match value {
+        Some(value) => {
+            let new_line = format!("{name}={value}");
+            match lines.iter().position(|l| is_key(l)) {
+                Some(i) => lines[i] = new_line,
+                None => lines.push(new_line),
+            }
+        }
+        None => lines.retain(|l| !is_key(l)),
+    }
+    let mut text = lines.join("\n");
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    write_private(path, &text)
+}
+
 pub fn choose_toml(cwd_toml: &Path, config_dir: Option<&Path>) -> TomlChoice {
     if cwd_toml.is_file() {
         return TomlChoice {
@@ -1170,5 +1207,89 @@ mod tests {
         // ...but the resolved directory must not move.
         assert_eq!(config_dir_once(), Some(first));
         std::env::remove_var("SKILLGEN_CONFIG_DIR");
+    }
+}
+
+#[cfg(test)]
+mod web_writer_tests {
+    use super::*;
+
+    fn read(path: &Path) -> String {
+        fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn set_credential_creates_a_private_file_from_the_template() {
+        let d = tempfile::tempdir().unwrap();
+        let path = credentials_path(d.path());
+        set_credential(&path, "LLM_API_KEY", Some("fake-key-1")).unwrap();
+        let text = read(&path);
+        assert!(text.contains("LLM_API_KEY=fake-key-1"), "{text}");
+        // The template's comments survive and the other keys stay commented out.
+        assert!(text.contains("# OPENCODE_API_KEY="));
+        assert!(text.contains("# skillgen secrets for this machine"));
+        #[cfg(unix)]
+        assert_eq!(file_mode(&path).map(|m| m & 0o777), Some(0o600));
+        // The atomic writer leaves no temp file behind.
+        let leftovers: Vec<_> = fs::read_dir(d.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp file left behind");
+    }
+
+    #[test]
+    fn set_credential_replaces_one_line_and_keeps_everything_else() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("credentials");
+        fs::write(
+            &path,
+            "# header comment\nLLM_API_KEY=old-value\nTAVILY_API_KEY=tvly-keep\n# trailing\n",
+        )
+        .unwrap();
+        set_credential(&path, "LLM_API_KEY", Some("new-value")).unwrap();
+        let text = read(&path);
+        assert_eq!(
+            text,
+            "# header comment\nLLM_API_KEY=new-value\nTAVILY_API_KEY=tvly-keep\n# trailing\n"
+        );
+        assert_eq!(text.matches("LLM_API_KEY=").count(), 1);
+
+        // A blank-line-free file still keeps its shape and gains a newline.
+        fs::write(&path, "LLM_API_KEY=old-value").unwrap();
+        set_credential(&path, "GITHUB_TOKEN", Some("gh-fake")).unwrap();
+        assert_eq!(read(&path), "LLM_API_KEY=old-value\nGITHUB_TOKEN=gh-fake\n");
+    }
+
+    #[test]
+    fn removing_a_credential_drops_only_its_active_line() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("credentials");
+        fs::write(
+            &path,
+            "# keep\nLLM_API_KEY=fake\n# TAVILY_API_KEY=\nTAVILY_API_KEY=tvly-fake\n",
+        )
+        .unwrap();
+        set_credential(&path, "LLM_API_KEY", None).unwrap();
+        let text = read(&path);
+        assert!(!text.contains("LLM_API_KEY=fake"));
+        assert!(text.contains("# TAVILY_API_KEY="));
+        assert!(text.contains("TAVILY_API_KEY=tvly-fake"));
+        assert!(text.contains("# keep"));
+        // Removing a name that is not there is a no-op.
+        set_credential(&path, "GITHUB_TOKEN", None).unwrap();
+        assert_eq!(read(&path), text);
+    }
+
+    #[test]
+    fn write_config_atomic_replaces_the_file_and_never_echoes_a_secret() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("config.toml");
+        write_config_atomic(&path, "model = \"m\"\n").unwrap();
+        assert_eq!(read(&path), "model = \"m\"\n");
+        write_config_atomic(&path, "model = \"n\"\n").unwrap();
+        assert_eq!(read(&path), "model = \"n\"\n");
+        assert!(!read(&path).contains("api_key"));
     }
 }

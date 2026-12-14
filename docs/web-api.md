@@ -30,7 +30,10 @@ Secrets are written only through the same atomic, mode-0600 credentials writer t
   - failure: `{"ok": false, "error": {"code": "<code>", "message": "<human text>"}}`
 - HTTP status: 200 success, 400 `bad_request`, 401 `unauthorized`, 403 `forbidden_origin`,
   404 `not_found`, 409 `conflict`, 413 `too_large`, 422 `lint_errors`, 429 `busy`,
-  502 `provider_error`, 503 `not_configured`, 500 `internal`.
+  502 `provider_error`, 503 `not_configured`, 500 `internal`. Two transport errors have their own
+  code: 405 `method_not_allowed` (any `OPTIONS` request, or a known path with the wrong method)
+  and 415 `unsupported_media_type` (a body that is not `application/json`). A job cancelled with
+  `DELETE /api/jobs/{id}` ends in `state: "error"` with code `cancelled`.
 - Static files (the app itself) are served without a token from `/`. Everything under `/api` needs it.
 - Skills are addressed by `name` (the folder name inside the configured skills folder), never by
   a filesystem path. The server resolves and validates the name; a name with `/`, `..` or a dot

@@ -9,6 +9,7 @@ pub mod json;
 pub mod lint_cmd;
 pub mod update;
 pub mod userconfig;
+pub mod web;
 
 /// Default output folder when neither HOME nor USERPROFILE is set.
 pub const FALLBACK_OUT_DIR: &str = "./skills";

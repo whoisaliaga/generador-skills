@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>skillgen web</title>
+    <style>
+      body { font-family: system-ui, sans-serif; margin: 3rem auto; max-width: 40rem; line-height: 1.5; }
+      code { background: #eee; padding: 0.1rem 0.3rem; border-radius: 3px; }
+    </style>
+  </head>
+  <body>
+    <h1>Frontend not built</h1>
+    <p>The skillgen server is running, but this binary was compiled without the React app.</p>
+    <p>Build it first, then rebuild skillgen:</p>
+    <pre><code>cd web
+npm ci
+npm run build
+cd ..
+cargo build -p skillgen</code></pre>
+  </body>
+</html>

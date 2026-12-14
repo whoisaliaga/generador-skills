@@ -470,6 +470,49 @@ Precedence for values: shell variables > the `.env` file in the current director
 defaults (`~/.agents/skills`, `gpt-4o`, `https://api.llmapi.ai`). For `skillgen create`, `--out`
 beats all of them.
 
+## Web interface: `skillgen serve`
+
+```bash
+skillgen serve [--port N] [--no-open]
+```
+
+Starts the same features (setup with explanations, AI-guided creation, update review, staleness)
+in a local web app. It binds `127.0.0.1` only, never `0.0.0.0`. The default port is `4747`; when it
+is busy the server picks a free random port and prints which. On startup it prints
+
+```
+skillgen web: http://127.0.0.1:<port>/#token=<64 hex characters>
+This link contains this session's token: do not share it or paste it anywhere.
+```
+
+The token travels in the URL fragment (browsers never send it to the server), lives only in the
+app's memory and is required in the `X-Skillgen-Token` header of every `/api` request. Open the
+link in a browser; `--no-open` skips the attempt to launch the default browser. Everything after
+`serve` is a usage error (`--json` included; exit 2).
+
+Defences, all from the [API contract](web-api.md#security-model-read-this-first): a request whose
+`Host` is not `127.0.0.1:<port>`/`localhost:<port>` or whose `Origin` is not the local app is
+rejected with 403 (DNS rebinding); there are no CORS headers ever; `OPTIONS` is 405; the page
+carries a strict CSP plus `nosniff`, `no-referrer` and `X-Frame-Options: DENY`; `/api` responses
+are `Cache-Control: no-store`; bodies are limited to 1 MiB and must be JSON; unknown JSON fields
+are rejected. Secrets are written only through the same atomic, mode-`0600` credentials writer as
+`skillgen init`, take effect immediately, and are never returned, logged or shown: status reports
+only `set`/`unset`, origin and length. The server exits after 30 minutes without an authenticated
+request.
+
+Staleness data lives in `$XDG_CACHE_HOME/skillgen`, `~/.cache/skillgen` or
+`%LOCALAPPDATA%\skillgen`. Slow operations are jobs: `POST` returns a `job_id`, the app polls
+`GET /api/jobs/{id}`, at most two run at once (429 `busy`) and finished jobs are kept 10 minutes.
+
+The React app in `web/` is embedded in the binary at build time. Build it first when working from
+source; without `web/dist` the binary still builds and serves a page that says how to build it:
+
+```bash
+cd web && npm ci && npm run build && cd ..
+cargo build -p skillgen
+skillgen serve
+```
+
 ## Layout
 
 - `skillgen-core`: skill model, name validation, SKILL.md rendering, linter

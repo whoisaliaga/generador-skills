@@ -45,6 +45,7 @@ skillgen init              # 1. creates your config folder and a private `creden
                            # 2. open the file `init` printed and set LLM_API_KEY=...
 skillgen check --live      # 3. confirms every key is accepted (never prints a key)
 skillgen                   # 4. the interactive UI: c = create, u = update
+skillgen serve             # 5. the same features in a local web app (127.0.0.1 only)
 ```
 
 `skillgen init` prints the path of the `credentials` file. Any OpenAI-compatible gateway works for
@@ -67,6 +68,7 @@ session to pick up a new one.
 | `skillgen lint <path>` | validate a skill against the Pi loader and the Gentle style guide |
 | `skillgen check [--live]` | diagnose keys and settings without printing a secret |
 | `skillgen init [--force]` | create the user config folder |
+| `skillgen serve [--port N] [--no-open]` | local web interface on `127.0.0.1` (the printed link carries a per-run token) |
 | `--json` | with the commands above: one machine-readable object on stdout |
 
 Every command's flags, exit codes and JSON fields are in the [reference](docs/reference.md).

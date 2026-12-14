@@ -653,6 +653,11 @@ fn main() -> std::io::Result<()> {
         }
         // Answered above, before any file was read.
         Ok((check::Cmd::Version | check::Cmd::Help, _)) => unreachable!("handled before loading"),
+        Ok((check::Cmd::Serve { port, no_open }, _json)) => {
+            // The config chain is loaded inside `serve`, before the socket is opened.
+            let code = skillgen_tui::web::serve(port, no_open);
+            std::process::exit(code)
+        }
         Ok((check::Cmd::Init { force }, json)) => {
             let code = userconfig::run_init(force, json, |k| std::env::var(k).ok(), out, err);
             std::process::exit(code)
