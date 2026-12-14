@@ -36,6 +36,23 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
+      # The web interface is compiled into the binary, so it must be built first. Without
+      # web/dist the binary would ship a "frontend not built" placeholder page instead.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build the web interface
+        shell: bash
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npm run check:csp
+          test -f dist/index.html
+
       - name: Work out the version
         id: version
         shell: bash
@@ -80,6 +97,22 @@ jobs:
           "$bin" --json bogus >/dev/null 2>&1
           code=$?
           [ "$code" = "2" ] || { echo "expected exit 2 for a usage error, got $code" >&2; exit 1; }
+
+      - name: Check the web interface is embedded (targets this runner can execute)
+        if: ${{ !matrix.nosmoke }}
+        shell: bash
+        run: |
+          bin="target/${{ matrix.target }}/release/skillgen"
+          [ -f "$bin.exe" ] && bin="$bin.exe"
+          tmp=$(mktemp -d)
+          SKILLGEN_CONFIG_DIR="$tmp/cfg" HOME="$tmp/home" "$bin" serve --no-open --port 0 > "$tmp/out.txt" 2> "$tmp/err.txt" &
+          pid=$!
+          for i in $(seq 1 20); do grep -q 'token=' "$tmp/out.txt" && break; sleep 0.5; done
+          port=$(grep -o '127.0.0.1:[0-9]*' "$tmp/out.txt" | head -1 | cut -d: -f2)
+          page=$(curl -fsS "http://127.0.0.1:$port/" || true)
+          kill "$pid" 2>/dev/null || true
+          echo "$page" | grep -q 'id="root"' || { echo "the release binary does not serve the web interface" >&2; echo "$page" | head -5 >&2; exit 1; }
+          if echo "$page" | grep -qi 'frontend not built'; then echo "placeholder page embedded" >&2; exit 1; fi
 
       - name: Package
         shell: bash
