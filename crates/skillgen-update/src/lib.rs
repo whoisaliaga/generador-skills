@@ -2,11 +2,21 @@
 //! Only version-like claims that a registry can confirm are checked. Anything else stays
 //! untouched, and nothing is called outdated without a source URL.
 use skillgen_core::Skill;
+pub mod guide;
 pub mod patch;
 pub mod pipeline;
+pub mod stale;
 pub mod topics;
 pub mod web;
+pub use guide::{
+    guided_prefs_text, interview_prompt, parse_interview, parse_proposal, proposal_prompt,
+    run_interview, run_proposal, slugify, Answer, Interview, Proposal, Question,
+};
 pub use pipeline::{preview, run_update, run_update_with_web, UpdateItem};
+pub use stale::{
+    check_all, check_skill, claims_for, content_hash, due, notification_command, summary,
+    CacheEntry, SkillStatus, StaleCache, StaleClaim, Summary, DEFAULT_INTERVAL_SECS,
+};
 pub use topics::{
     build_topics_prompt, suggest_from_analysis, suggest_topics, TopicSuggestion, MAX_TOPICS,
 };
