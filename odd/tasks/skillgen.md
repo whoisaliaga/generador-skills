@@ -18,6 +18,10 @@ Update mode and market research follow after the MVP.
 - S14: Anyone can install and run it: user-level config that works from any directory (`skillgen init` creates it), secrets file readable only by the user, `check` warns when it is not.
 - S15: Easy download: one-line installer with checksum verification, prebuilt binaries (Linux, macOS, Windows), package named `skillgen`, release workflow dry-run before publishing.
 - S16: Public repo hygiene: quickstart README, CHANGELOG, CONTRIBUTING, SECURITY, default branch `main`.
+- S17: "quiero que el pegado de las api y token sea mediante la terminal, y qué explique por qué se usan esas herramientas" — `skillgen setup`: interactive wizard, hidden input, explains why each tool/key is used, saves through the atomic private credentials writer.
+- S18: "necesito que la IA me ayude a crear, es decir, no debemos asegurarnos que el usuario vaya escribir correctamente la skills" — guided creation: the AI interviews the user from a rough idea, proposes name, trigger phrases and content; the user only confirms or adjusts.
+- S19: "tambien debe notificar cuando una skill debe actualizarce" — staleness check across installed skills with a notification (TUI banner, `skillgen stale`, optional desktop notice and scheduled run); re-checks must not spend LLM tokens each time.
+- S20: "soporte para usar la suscripción de claude, opencode go o chat gpt como modelos de ia" — selectable AI provider: OpenAI-compatible HTTP (LLM API, OpenCode Go) and the user's own installed vendor CLIs (`claude`, `codex`); credentials of a subscription are never read, copied or stored by skillgen.
 - S7: Update mode shows a diff and asks confirmation before writing — post-MVP.
 
 ## Tasks
@@ -47,6 +51,11 @@ Update mode and market research follow after the MVP.
 - T12 S15: package rename to `skillgen`, release workflow (checksums, Windows, dry run), install.sh — inline — commit: pending
 - T13 S16: README quickstart, CHANGELOG, CONTRIBUTING, SECURITY, main branch — inline — commit: pending
 
+- T15 S20: provider abstraction: HTTP (LLM API, OpenCode Go with `x-opencode-session`), `claude -p` and `codex exec` CLI backends, `provider` in config, check/doctor support — worker — commit: pending
+- T16 S17: `skillgen setup` interactive wizard with hidden input and explanations — worker — commit: pending
+- T17 S18: AI-guided creation (interview, proposal, review) in TUI and CLI — worker — commit: pending
+- T18 S19: staleness: claim cache, `skillgen stale`, TUI banner, optional notification — worker — commit: pending
+
 ## Log
 - L1: "Quier elaborar un proyecto para generar skills segun mis necesidades, debe ser en terminal (rust como base), que segun mi preferencia, me cree la skills o me actualice una skill segun el estado actual del mercado."
 - L2: Answers: Multi-formato; Ambas; Llamando a un LLM (API); TUI interactiva (ratatui).
@@ -59,3 +68,5 @@ Update mode and market research follow after the MVP.
 - L9: After a proposal to integrate with Gentle Shell skills (adopt the Gentle style guide, `check`, `lint`, non-interactive subcommands, default ~/.agents/skills): "Si, adoptemos, y para lo siguiente si." — order: T8 check, T5e Tavily, T9 format+lint, T10 subcommands.
 - L10: "quiero que acabes todo y avisame cuando lo hayas hecho." — real LLM runs executed: create (format OK, ~670-690 tokens) and update (clap 3 -> clap 4, dry-run then --yes).
 - L11: "Toma la mejor desición posible. La de mejor ingieneria. Quiero tener un proyecto listo, no solamente para usarlo yo, sino para que cualquiera pueda usarlo. Y que sea sencillo de descargar." — user delegates engineering decisions; goal: public-ready and easy to download.
+- L12: "Ya me gustaria que el pegado de las api y token sea mediante la terminal, y qué explique por qué se usan esas herramientas? Me entiendes? Ahora yo necesito que la IA me ayude a crear, es decir, no debemos asegurarnos que el usuario vaya escribir correctamente la skills, y tambien debe notificar cuando una skill debe actualizarce. Además, tambien debe dar el soporte para usar la suscripción de claude, opencode go o chat gpt como modelos de ia." then "Listo, avisame cualquier cosa".
+- L13: Research (official docs): Anthropic forbids third-party apps from routing requests through Claude plan credentials or storing/intermediating them, but allows the end user running the unmodified `claude` binary with their own login; supported headless route is `claude -p --tools "" --output-format json`, login check `claude auth status`. ChatGPT: sanctioned third-party route is Sign in with ChatGPT (not open to a Rust CLI); `codex exec` with the user's own login is the pragmatic route and a ToS grey zone, so it ships as an opt-in with a notice. OpenCode Go is plain HTTP: base `https://opencode.ai/inference/go/openai`, key `oc_sk_...`, required header `x-opencode-session`. Local machine: `claude` 2.1.339 and `opencode` installed, `codex` not.
