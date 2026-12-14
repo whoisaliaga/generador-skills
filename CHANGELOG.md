@@ -6,6 +6,32 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0]
+
+### Added
+- **Local web interface:** `skillgen serve` opens a React app on `127.0.0.1` to set up keys, create skills
+  with the AI, review updates and see which skills are stale. It is built into the binary, protected by a
+  per-run token, strict `Host`/`Origin` checks and a strict CSP, and never shows a secret back.
+- **Choose your AI:** besides LLM API, any OpenAI-compatible endpoint and OpenCode Go, you can use your own
+  installed Claude Code (`claude-cli`) or Codex (`codex-cli`) with your own login. skillgen never touches
+  those credentials.
+- **`skillgen setup`:** a terminal wizard that explains why each tool is used, asks for keys with hidden
+  input and saves them privately.
+- **AI-guided creation:** you no longer have to write the skill spec correctly. `skillgen create --idea` lets
+  the AI propose everything, `--guided` lets it interview you, and the TUI (`g`) and the web do the same.
+- **Stay up to date:** `skillgen stale` checks your skills against the registries without calling the AI
+  again unless a skill changed, can send a desktop notification (`--notify`), prints cron/systemd/launchd
+  snippets (`--schedule-help`), and the TUI start screen shows a banner when skills may be outdated.
+- `skillgen init`, a user-level config folder that works from any directory, `--version` and `--help`.
+
+### Changed
+- Credentials are written atomically with owner-only permissions, and `skillgen check` fails when the config
+  folder is writable by other users or the credentials file is readable by them.
+- The config folder is resolved once, so a project dotenv file cannot redirect where credentials are read
+  from (found by the native code review).
+- The package is now named `skillgen`; release archives ship for Linux, macOS and Windows with checksums.
+
+
 ## [0.1.0]
 
 First public release.
@@ -26,5 +52,6 @@ First public release.
 - Configuration from the environment, a project dotenv file and `skillgen.toml`.
 - Default skills folder `~/.agents/skills`, with a reminder to run `/reload` in Pi.
 
-[Unreleased]: https://github.com/whoisaliaga/generador-skills/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/whoisaliaga/generador-skills/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/whoisaliaga/generador-skills/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/whoisaliaga/generador-skills/releases/tag/v0.1.0
