@@ -64,6 +64,9 @@ pub struct FileConfig {
     pub license: Option<String>,
     /// Frontmatter `metadata.author` of created skills (default `skillgen`).
     pub author: Option<String>,
+    /// Which AI answers: `llmapi` (default), `openai-compatible`, `opencode-go`, `claude-cli`
+    /// or `codex-cli`. Never a secret; the key still comes from the environment.
+    pub provider: Option<String>,
 }
 
 impl FileConfig {
@@ -92,6 +95,7 @@ impl FileConfig {
             base_url: Option<String>,
             license: Option<String>,
             author: Option<String>,
+            provider: Option<String>,
         }
         let table: toml::Table = text
             .parse()
@@ -111,6 +115,7 @@ impl FileConfig {
             base_url: raw.base_url,
             license: raw.license,
             author: raw.author,
+            provider: raw.provider,
         })
     }
 
@@ -136,6 +141,7 @@ impl FileConfig {
         env(key).or_else(|| match key {
             "LLM_API_MODEL" => self.model.clone(),
             "LLM_API_BASE_URL" => self.base_url.clone(),
+            "SKILLGEN_PROVIDER" => self.provider.clone(),
             _ => None,
         })
     }

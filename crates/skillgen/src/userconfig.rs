@@ -33,6 +33,11 @@ pub const CONFIG_TEMPLATE: &str = "\
 # OpenAI-compatible gateway base URL (default: https://api.llmapi.ai).
 # base_url = \"https://api.llmapi.ai\"
 
+# Which AI answers (default: llmapi). One of:
+#   llmapi | openai-compatible | opencode-go | claude-cli | codex-cli
+# The CLI providers run your own installed `claude` or `codex` with your own login and need no key.
+# provider = \"llmapi\"
+
 # Frontmatter license of created skills (default: Apache-2.0).
 # license = \"Apache-2.0\"
 
@@ -48,11 +53,13 @@ pub const CREDENTIALS_TEMPLATE: &str = "\
 #
 # shell variables and ./.env still win over the values in this file.
 #
-# LLM_API_KEY    (required)  API key from your LLM API gateway account.
+# LLM_API_KEY    (required)  API key from your LLM API gateway account (not needed by the CLI providers).
+# OPENCODE_API_KEY (required for opencode-go)  key from your OpenCode Go account; it starts with oc_sk_.
 # TAVILY_API_KEY (optional)  from your Tavily account; enables the web search fallback.
 # GITHUB_TOKEN   (optional)  personal access token; only raises the GitHub API rate limit.
 
 LLM_API_KEY=
+# OPENCODE_API_KEY=
 # TAVILY_API_KEY=
 # GITHUB_TOKEN=
 ";
@@ -763,6 +770,20 @@ mod tests {
             }
             assert!(line.starts_with('#'), "active config line: {line}");
         }
+        // The provider is documented with every name it accepts.
+        assert!(
+            CONFIG_TEMPLATE
+                .lines()
+                .any(|l| l.trim_start().starts_with('#') && l.contains("provider")),
+            "provider should be documented as a comment"
+        );
+        for name in skillgen_llm::PROVIDER_NAMES {
+            assert!(
+                CONFIG_TEMPLATE.contains(name),
+                "template lacks provider {name}"
+            );
+        }
+        assert!(CREDENTIALS_TEMPLATE.contains("# OPENCODE_API_KEY="));
         // No real-looking secrets anywhere.
         for t in [CONFIG_TEMPLATE, CREDENTIALS_TEMPLATE] {
             for needle in ["sk-", "tvly-", "ghp_"] {

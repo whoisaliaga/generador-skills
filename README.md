@@ -48,7 +48,9 @@ skillgen                   # 4. the interactive UI: c = create, u = update
 ```
 
 `skillgen init` prints the path of the `credentials` file. Any OpenAI-compatible gateway works for
-`LLM_API_KEY` (the default is `https://api.llmapi.ai`). `TAVILY_API_KEY` (web search) and `GITHUB_TOKEN`
+`LLM_API_KEY` (the default is `https://api.llmapi.ai`). You can also use your own Claude
+subscription or OpenAI Codex login through the vendor CLIs: set `SKILLGEN_PROVIDER=claude-cli` (or
+`codex-cli`) and no API key is needed. See [Choosing the AI](docs/reference.md#choosing-the-ai). `TAVILY_API_KEY` (web search) and `GITHUB_TOKEN`
 (higher GitHub rate limit) are optional. `skillgen check` shows where each setting comes from.
 
 Skills are saved to `~/.agents/skills/<name>/SKILL.md`, a folder Pi reads. Run `/reload` in your Pi

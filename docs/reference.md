@@ -187,6 +187,69 @@ command prints which files it created or kept, then the next steps: edit the cre
 run `skillgen check --live`. Exit codes: `0` ok, `1` I/O failure or no resolvable config
 directory, `2` usage.
 
+## Choosing the AI
+
+`skillgen` can ask five different providers. Select one with `SKILLGEN_PROVIDER` (shell, `./.env`
+or `<config dir>/credentials`) or with the `provider` key in `skillgen.toml`/`config.toml`; the
+environment wins, then the settings file, then the default.
+
+| Provider | Transport | Needs | Default base URL |
+| --- | --- | --- | --- |
+| `llmapi` (default) | HTTP, OpenAI-compatible | `LLM_API_KEY` | `https://api.llmapi.ai` |
+| `openai-compatible` | HTTP, OpenAI-compatible | `LLM_API_KEY` + a base URL | none: `base_url`/`LLM_API_BASE_URL` is required |
+| `opencode-go` | HTTP, OpenAI-compatible | `OPENCODE_API_KEY` (`oc_sk_...`) | `https://opencode.ai/inference/go/openai` |
+| `claude-cli` | your own `claude` binary | Claude Code installed and logged in | none |
+| `codex-cli` | your own `codex` binary | the OpenAI Codex CLI installed and logged in | none |
+
+```bash
+# Use your Claude subscription without an API key:
+SKILLGEN_PROVIDER=claude-cli skillgen create --name my-skill --purpose "..."
+# or persistently, in <config dir>/config.toml:
+# provider = "claude-cli"
+```
+
+The HTTP providers send `POST {base_url}/v1/chat/completions` with
+`Authorization: Bearer $KEY`. `opencode-go` also sends one opaque `x-opencode-session` header per
+process. Model default: `gpt-4o` for the HTTP providers only; the CLI providers pass no model
+unless you set `LLM_API_MODEL`/`model`, and then use it.
+
+**Why the CLI routes exist.** Anthropic does not allow third-party applications to route requests
+through a Claude plan's credentials or to store them, but it does allow the end user to run their
+own installed, unmodified `claude` binary with their own login. So `claude-cli` runs
+`claude -p --tools "" --output-format json --strict-mcp-config --disable-slash-commands
+--system-prompt-file <private temp file>`: the user prompt goes on stdin, the system prompt goes
+through a 0600 temporary file, both are removed afterwards, and the child runs in a fresh empty
+temporary directory. `skillgen` never reads, copies or forwards the login: no auth variable is set,
+stripped or read, and no credential file is touched.
+
+OpenAI's sanctioned third-party route for ChatGPT plans (Sign in with ChatGPT) is not available to
+a Rust CLI, so `codex-cli` runs `codex exec --sandbox read-only --ignore-user-config
+--skip-git-repo-check --ephemeral -C <temp dir> -` with your own login. It is opt-in, and
+`skillgen check` always prints this notice while it is active:
+
+> codex-cli uses your own ChatGPT login through the codex CLI. OpenAI's terms restrict how ChatGPT
+> plans may be used by third-party tools; you are responsible for using it within them.
+
+`claude-cli` prints: "claude-cli runs your own installed Claude Code with your own login; skillgen
+never reads or stores your credentials."
+
+**What `check` reports.** The active provider with its source (`env SKILLGEN_PROVIDER (shell)`,
+the settings file, or `default`), whether it needs a key, and for the CLI providers whether the
+binary is on `PATH`. With `--live` it also runs `claude auth status` / `codex login status` (exit 0
+= logged in) and, for `opencode-go`, `GET {base}/v1/models` with the key and session header (404 =
+reachable, key not verified; 401/403 = key rejected). A missing binary, a CLI that is not logged in
+and an unknown provider name are `PROBLEM`s (exit 1). `--json` adds
+`settings.provider: {name, source, requires_key, binary_found, logged_in}`; `logged_in` is `null`
+unless `--live` ran. No secret value is ever printed.
+
+**Troubleshooting.** `LLM_API_KEY is not set` → set the key for the active HTTP provider.
+`OPENCODE_API_KEY is not set` → `opencode-go` needs its own key. `LLM_API_BASE_URL is not set; the
+openai-compatible provider needs a base URL` → set `base_url` in the settings file or
+`LLM_API_BASE_URL`. `` `claude` was not found on PATH `` → install Claude Code from
+https://code.claude.com; `` `codex` was not found on PATH `` → install the OpenAI Codex CLI. `not
+logged in` → run `claude auth login` or `codex login`. `unknown provider "x"` lists the valid
+names.
+
 ## Check your setup: `skillgen check`
 
 ```bash
