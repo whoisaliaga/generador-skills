@@ -84,13 +84,33 @@ for 10 minutes.
     "model": { "value": "gpt-4o", "source": "default|env|toml" },
     "base_url": { "value": "https://api.llmapi.ai", "source": "default|env|toml" }
   },
-  "problems": 0
+  "problem_list": [
+    { "code": "config-dir-writable",
+      "message": "writable by group or others, so another local user could replace your credentials or config.toml; fix: chmod 700 /home/u/.config/skillgen" },
+    { "code": "credentials-readable",
+      "message": "readable by group or others; fix: chmod 600 /home/u/.config/skillgen/credentials" }
+  ],
+  "problems": 2
 }
 ```
 
 `secrets[]` always lists `LLM_API_KEY`, `OPENCODE_API_KEY`, `TAVILY_API_KEY`, `GITHUB_TOKEN`
 with their `purpose` text (why skillgen uses that tool) so the app and the terminal wizard explain the
 same thing. `required` depends on the active provider.
+
+`problem_list` is the permission part of what `skillgen check` reports, for the config directory this
+server actually uses. It is built from the same predicates and carries the same message text the CLI
+prints (so the app never paraphrases it), and it is empty when that directory is private. Codes:
+
+| `code` | Reported when (Unix only; `check` and this endpoint report nothing on Windows) |
+| --- | --- |
+| `config-dir-writable` | The config directory is writable by group or others (`mode & 0o022 != 0`). The message ends with `fix: chmod 700 <config dir>`. |
+| `credentials-readable` | `<config dir>/credentials` is readable by group or others (`mode & 0o077 != 0`). The message ends with `fix: chmod 600 <credentials>`. |
+
+`problems` counts every problem the app should surface: each item of `problem_list`, the per-secret
+problems (a missing required key or a value problem) and the provider problems. The app shows
+`problem_list` messages as a warning block and uses `problems` for the checklist, so "no problems" in
+the web matches a clean `skillgen check` exit. No member of this payload ever contains a secret value.
 
 ### `PUT /api/secrets/{name}`
 
@@ -184,8 +204,12 @@ Body `{"name"}`. Needs a Tavily key (`503 not_configured` otherwise). Result
 
 ### `GET /api/stale`
 
-`{"statuses": [{"name", "state", "checked_at", "outdated": [...]}], "summary": {"text": "2 skills may be outdated: ...", "outdated_skills": 2}}`.
+`{"statuses": [{"name", "state", "checked_at", "outdated": [...]}], "summary": {"text": "2 skills may be outdated: ...", "outdated_skills": 2, "checked_skills": 3}}`.
 Served from the cache; it never calls the AI.
+
+`checked_skills` counts the skills that have a real verdict (checked now, or reused from the cache).
+When it is `0`, `text` says `No skills have been checked yet. Run `skillgen stale` to check them.`
+instead of claiming everything is current; the app keeps its own neutral message in that case.
 
 ### `POST /api/stale/refresh` (job)
 

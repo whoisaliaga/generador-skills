@@ -395,6 +395,7 @@ fn stale_payload(app: &AppState) -> Value {
                     name,
                     outdated: entry.last_outdated,
                     checked: true,
+                    known: true,
                     llm_used: false,
                     error: None,
                 });
@@ -408,6 +409,7 @@ fn stale_payload(app: &AppState) -> Value {
                     name,
                     outdated: Vec::new(),
                     checked: false,
+                    known: false,
                     llm_used: false,
                     error: None,
                 });
@@ -421,6 +423,7 @@ fn stale_payload(app: &AppState) -> Value {
                     name,
                     outdated: Vec::new(),
                     checked: false,
+                    known: false,
                     llm_used: false,
                     error: Some(e),
                 });
@@ -430,7 +433,11 @@ fn stale_payload(app: &AppState) -> Value {
     let summary = skillgen_update::stale::summary(&skill_statuses);
     json!({
         "statuses": statuses,
-        "summary": { "text": summary.text, "outdated_skills": summary.outdated_skills },
+        "summary": {
+            "text": summary.text,
+            "outdated_skills": summary.outdated_skills,
+            "checked_skills": summary.checked_skills,
+        },
     })
 }
 

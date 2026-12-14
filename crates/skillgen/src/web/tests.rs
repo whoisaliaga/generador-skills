@@ -500,6 +500,123 @@ fn status_lists_the_four_secrets_and_every_provider_explanation() {
     assert!(!body.to_string().contains("tvly-fake-123456"));
 }
 
+// ---------- status: the permission problems `check` reports ----------
+
+#[cfg(unix)]
+fn chmod(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// What `skillgen check` prints for `config_dir` with these permission bits. The status endpoint
+/// must report exactly the same sentences.
+#[cfg(unix)]
+fn check_text(config_dir: &std::path::Path, dir_mode: u32, creds_mode: Option<u32>) -> String {
+    let none = |_: &str| None;
+    let env = crate::check::Env {
+        shell: &none,
+        dotenv: &none,
+        all: &none,
+    };
+    let report = crate::check::build_report(
+        &env,
+        crate::check::Files {
+            config_dir: Some(config_dir.to_path_buf()),
+            config_dir_mode: Some(dir_mode),
+            credentials_mode: creds_mode,
+            ..Default::default()
+        },
+    );
+    crate::check::render(&report)
+}
+
+#[cfg(unix)]
+fn problem_codes(body: &Value) -> Vec<String> {
+    body["data"]["problem_list"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no problem_list: {body}"))
+        .iter()
+        .map(|p| p["code"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn status_reports_the_config_dir_problem_with_the_text_check_prints() {
+    let fx = Fx::new().with_env(&[("LLM_API_KEY", FAKE_KEY)]);
+    chmod(&fx.config, 0o777);
+    let app = fx.state();
+    let (status, body) = fx.call(&app, fx.req("GET", "/api/status", &[], b""));
+    assert_eq!(status, 200);
+    assert_eq!(problem_codes(&body), ["config-dir-writable"]);
+    let message = crate::userconfig::config_dir_writable_problem(&fx.config);
+    assert_eq!(body["data"]["problem_list"][0]["message"], json!(message));
+    // The CLI prints exactly the shared sentence for the same directory.
+    let text = check_text(&fx.config, 0o777, None);
+    assert!(text.contains(&format!("PROBLEM: {message}")), "{text}");
+    // `problems` counts the list plus the per-secret problems (none: the key is set).
+    assert_eq!(body["data"]["problems"], json!(1));
+    assert!(!body.to_string().contains(FAKE_KEY), "leaked: {body}");
+}
+
+#[cfg(unix)]
+#[test]
+fn status_is_clean_with_a_private_config_dir_and_credentials() {
+    let fx = Fx::new().with_env(&[
+        ("LLM_API_KEY", FAKE_KEY),
+        ("TAVILY_API_KEY", "tvly-fake-1234"),
+    ]);
+    chmod(&fx.config, 0o700);
+    let credentials = crate::userconfig::credentials_path(&fx.config);
+    std::fs::write(&credentials, format!("LLM_API_KEY={FAKE_KEY}\n")).unwrap();
+    chmod(&credentials, 0o600);
+    let app = fx.state();
+    let (status, body) = fx.call(&app, fx.req("GET", "/api/status", &[], b""));
+    assert_eq!(status, 200);
+    assert_eq!(problem_codes(&body), Vec::<String>::new(), "{body}");
+    assert_eq!(body["data"]["problems"], json!(0), "{body}");
+    assert!(!body.to_string().contains(FAKE_KEY), "leaked: {body}");
+    let text = check_text(&fx.config, 0o700, Some(0o600));
+    assert!(
+        !text.contains("PROBLEM: writable") && !text.contains("PROBLEM: readable"),
+        "{text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn status_reports_group_readable_credentials_with_the_text_check_prints() {
+    let fx = Fx::new().with_env(&[("LLM_API_KEY", FAKE_KEY)]);
+    chmod(&fx.config, 0o700);
+    let credentials = crate::userconfig::credentials_path(&fx.config);
+    std::fs::write(&credentials, format!("LLM_API_KEY={FAKE_KEY}\n")).unwrap();
+    chmod(&credentials, 0o644);
+    let app = fx.state();
+    let (status, body) = fx.call(&app, fx.req("GET", "/api/status", &[], b""));
+    assert_eq!(status, 200);
+    assert_eq!(problem_codes(&body), ["credentials-readable"]);
+    let message = crate::userconfig::credentials_readable_problem(&fx.config);
+    assert_eq!(body["data"]["problem_list"][0]["message"], json!(message));
+    assert!(message.contains(&format!("chmod 600 {}", credentials.display())));
+    let text = check_text(&fx.config, 0o700, Some(0o644));
+    assert!(text.contains(&format!("PROBLEM: {message}")), "{text}");
+    assert!(!body.to_string().contains(FAKE_KEY), "leaked: {body}");
+}
+
+#[test]
+fn stale_summary_says_nothing_has_been_checked_yet_for_an_empty_cache() {
+    let fx = Fx::new();
+    fx.write_skill("demo", &skill_raw("demo", SIX));
+    let app = fx.state();
+    let (status, body) = fx.call(&app, fx.req("GET", "/api/stale", &[], b""));
+    assert_eq!(status, 200);
+    assert_eq!(
+        body["data"]["summary"]["text"],
+        "No skills have been checked yet. Run `skillgen stale` to check them."
+    );
+    assert_eq!(body["data"]["summary"]["checked_skills"], json!(0));
+}
+
 // ---------- names and paths ----------
 
 #[test]

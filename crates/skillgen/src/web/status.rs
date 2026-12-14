@@ -58,6 +58,33 @@ fn settings_json(
     })
 }
 
+/// The permission problems `skillgen check` reports for the config directory this server actually
+/// uses: the same Unix predicates (`dir_permissions_too_open`, `permissions_too_open`) and the same
+/// message text (shared with `check`), each with a stable `code`. `check` reports nothing on
+/// Windows and neither does this. No secret value is ever read or returned.
+fn permission_problems(app: &AppState) -> Vec<Value> {
+    let mut problems = Vec::new();
+    let Some(dir) = app.config_dir.as_deref() else {
+        return problems;
+    };
+    if crate::userconfig::file_mode(dir).is_some_and(crate::userconfig::dir_permissions_too_open) {
+        problems.push(json!({
+            "code": "config-dir-writable",
+            "message": crate::userconfig::config_dir_writable_problem(dir),
+        }));
+    }
+    let credentials = crate::userconfig::credentials_path(dir);
+    if crate::userconfig::file_mode(&credentials)
+        .is_some_and(crate::userconfig::permissions_too_open)
+    {
+        problems.push(json!({
+            "code": "credentials-readable",
+            "message": crate::userconfig::credentials_readable_problem(dir),
+        }));
+    }
+    problems
+}
+
 /// `GET /api/status`: version, provider, every provider with its explanation, the four secret
 /// statuses (no values) and the effective settings.
 pub fn status(app: &AppState) -> Result<Value, ApiError> {
@@ -73,11 +100,13 @@ pub fn status(app: &AppState) -> Result<Value, ApiError> {
     let provider = check::provider_status(&file, &env, "config.toml", app.env.path_env.as_deref());
     let active = provider.known.unwrap_or(Provider::LlmApi);
     let keys = secrets::statuses(&env, provider.known);
+    let problem_list = permission_problems(app);
     let mut problems = keys
         .iter()
         .map(|k| k.problems.len() + usize::from(k.required && k.status == "unset"))
         .sum::<usize>()
-        + check::provider_problems(&provider);
+        + check::provider_problems(&provider)
+        + problem_list.len();
     if provider.known.is_none() {
         problems += 1;
     }
@@ -94,6 +123,7 @@ pub fn status(app: &AppState) -> Result<Value, ApiError> {
         "providers": PROVIDERS.iter().map(provider_json).collect::<Vec<_>>(),
         "secrets": keys,
         "settings": settings_json(app, &file, &env, active),
+        "problem_list": problem_list,
         "problems": problems,
     }))
 }

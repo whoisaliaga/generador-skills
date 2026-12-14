@@ -865,8 +865,8 @@ pub fn render(report: &Report) -> String {
         if crate::userconfig::dir_permissions_too_open(mode) {
             let _ = writeln!(
                 o,
-                "  PROBLEM: writable by group or others, so another local user could replace your credentials or config.toml; fix: chmod 700 {}",
-                dir.display()
+                "  PROBLEM: {}",
+                crate::userconfig::config_dir_writable_problem(dir)
             );
         }
     }
@@ -875,8 +875,8 @@ pub fn render(report: &Report) -> String {
         if crate::userconfig::permissions_too_open(mode) {
             let _ = writeln!(
                 o,
-                "  PROBLEM: readable by group or others; fix: chmod 600 {}",
-                crate::userconfig::credentials_path(dir).display()
+                "  PROBLEM: {}",
+                crate::userconfig::credentials_readable_problem(dir)
             );
         }
     }

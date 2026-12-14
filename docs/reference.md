@@ -557,6 +557,13 @@ are rejected. Secrets are written only through the same atomic, mode-`0600` cred
 only `set`/`unset`, origin and length. The server exits after 30 minutes without an authenticated
 request.
 
+`GET /api/status` also returns `problem_list`: the permission problems
+`skillgen check` would report for the config directory the server uses (a group- or
+other-writable config directory, a `credentials` file readable by group or others, Unix only).
+Both come from the same predicates and carry the same message text as the CLI, so a clean web
+status matches a clean `check` exit; `problems` counts them together with the secret and provider
+problems.
+
 Staleness data lives in `$XDG_CACHE_HOME/skillgen`, `~/.cache/skillgen` or
 `%LOCALAPPDATA%\skillgen`. Slow operations are jobs: `POST` returns a `job_id`, the app polls
 `GET /api/jobs/{id}`, at most two run at once (429 `busy`) and finished jobs are kept 10 minutes.

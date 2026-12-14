@@ -90,7 +90,7 @@ describe('Skills page', () => {
     mocks.api.skills.mockResolvedValueOnce(unknown);
     mocks.api.stale.mockResolvedValueOnce({
       statuses: unknown.map((skill) => skill.stale),
-      summary: { text: serverText, outdated_skills: 0 },
+      summary: { text: serverText, outdated_skills: 0, checked_skills: 0 },
     });
     renderSkills();
     expect(
@@ -107,7 +107,7 @@ describe('Skills page', () => {
     mocks.api.skills.mockResolvedValueOnce(unknown);
     mocks.api.stale.mockResolvedValueOnce({
       statuses: unknown.map((skill) => skill.stale),
-      summary: { text: '0 skills may be outdated.', outdated_skills: 0 },
+      summary: { text: '0 skills may be outdated.', outdated_skills: 0, checked_skills: 0 },
     });
     render(
       <I18nProvider initialLang="es">
@@ -121,7 +121,7 @@ describe('Skills page', () => {
 
   it('shows an empty state when no skill is installed', async () => {
     mocks.api.skills.mockResolvedValueOnce([]);
-    mocks.api.stale.mockResolvedValueOnce({ statuses: [], summary: { text: '', outdated_skills: 0 } });
+    mocks.api.stale.mockResolvedValueOnce({ statuses: [], summary: { text: '', outdated_skills: 0, checked_skills: 0 } });
     renderSkills();
     expect(await screen.findByText('No skills installed yet.')).toBeVisible();
   });

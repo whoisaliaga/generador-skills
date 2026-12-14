@@ -68,12 +68,19 @@ export interface Settings {
   base_url: SettingValue;
 }
 
+/** Problems `skillgen check` would also report. The message is the server's exact text. */
+export interface ProblemItem {
+  code: 'config-dir-writable' | 'credentials-readable';
+  message: string;
+}
+
 export interface Status {
   version: string;
   provider: ActiveProvider;
   providers: ProviderInfo[];
   secrets: SecretInfo[];
   settings: Settings;
+  problem_list: ProblemItem[];
   problems: number;
 }
 
@@ -125,7 +132,7 @@ export interface SkillDetail {
 
 export interface StaleOverview {
   statuses: StaleStatus[];
-  summary: { text: string; outdated_skills: number };
+  summary: { text: string; outdated_skills: number; checked_skills: number };
 }
 
 export interface SecretSaveResult {

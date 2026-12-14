@@ -61,6 +61,7 @@ export const es: Dict = {
   'home.secretUnset': 'sin definir',
   'home.problems': 'Problemas detectados por skillgen',
   'home.problemsNone': 'Sin problemas.',
+  'home.problemList': 'Problemas que debes corregir',
   'home.dir': 'Carpeta de configuración',
   'home.outDir': 'Carpeta de skills',
   'home.version': 'skillgen {version}',

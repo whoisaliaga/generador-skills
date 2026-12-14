@@ -91,6 +91,7 @@ export function statusFixture(overrides: Partial<Status> = {}): Status {
       model: { value: 'gpt-4o', source: 'default' },
       base_url: { value: 'https://api.llmapi.ai', source: 'default' },
     },
+    problem_list: [],
     problems: 0,
   };
   return { ...base, ...overrides };
@@ -149,7 +150,11 @@ export const skillsFixture: SkillSummary[] = [
 
 export const staleFixture: StaleOverview = {
   statuses: skillsFixture.map((skill) => skill.stale),
-  summary: { text: '1 skill may be outdated: rust-cli (clap 3 -> 4).', outdated_skills: 1 },
+  summary: {
+    text: '1 skill may be outdated: rust-cli (clap 3 -> 4).',
+    outdated_skills: 1,
+    checked_skills: 2,
+  },
 };
 
 export const skillDetailFixture = {

@@ -55,6 +55,7 @@ export function HomePage() {
   const required = status.secrets.filter((secret) => secret.required);
   const secretsOk = required.every((secret) => secret.status === 'set');
   const ready = providerOk && secretsOk && status.problems === 0;
+  const problemList = status.problem_list ?? [];
 
   return (
     <div className="page">
@@ -62,6 +63,30 @@ export function HomePage() {
         <h1>{t('home.title')}</h1>
         <p className="muted">{t('home.subtitle')}</p>
       </header>
+
+      {problemList.length > 0 ? (
+        <section className="alert alert--warn" aria-labelledby="problem-list-title">
+          <h2 id="problem-list-title">{t('home.problemList')}</h2>
+          <ul className="checklist">
+            {problemList.map((problem) => {
+              // The server sends the same sentence `skillgen check` prints; the fix command after
+              // "fix: " is shown verbatim so the user can copy it.
+              const [text, fix] = problem.message.split('fix: ');
+              return (
+                <li key={problem.code}>
+                  <span>{text}</span>
+                  {fix ? (
+                    <>
+                      {' fix: '}
+                      <code>{fix}</code>
+                    </>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
 
       <section className="card" aria-labelledby="checklist-title">
         <h2 id="checklist-title">{t('home.checklist')}</h2>

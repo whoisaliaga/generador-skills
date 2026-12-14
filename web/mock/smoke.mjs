@@ -121,6 +121,14 @@ try {
     '/api responses carry no CORS headers',
   );
 
+  check(
+    api.json?.data?.problem_list?.[0]?.code === 'config-dir-writable' &&
+      api.json?.data?.problem_list?.[0]?.message?.includes('fix: chmod 700 ') &&
+      api.json?.data?.problems >= 1,
+    'status reports the config-dir permission problem with its fix command',
+    api.text.slice(0, 300),
+  );
+
   const secretValue = 'tvly-SECRET-abc123';
   const saved = await request(port, 'PUT', `${SECRET_PATH}/TAVILY_API_KEY`, {
     token,
@@ -199,6 +207,12 @@ try {
     stale.json?.data?.statuses?.some((entry) => entry.name === 'rust-cli' && entry.state === 'outdated'),
     'stale lists the outdated skill',
     stale.text.slice(0, 200),
+  );
+  check(
+    typeof stale.json?.data?.summary?.checked_skills === 'number' &&
+      stale.json.data.summary.checked_skills > 0,
+    'stale summary counts the checked skills',
+    stale.text.slice(0, 300),
   );
   const applyConflict = await request(port, 'POST', '/api/update/apply?conflict=1', {
     token,

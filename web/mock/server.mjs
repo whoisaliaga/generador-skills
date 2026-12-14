@@ -304,13 +304,22 @@ function statusPayload() {
   const missing = Object.keys(SECRETS).filter(
     (name) => SECRETS[name].required && state.secrets[name].status === 'unset',
   ).length;
+  // The fixture keeps one permission problem so the app and the smoke test always exercise the
+  // warning block: the same sentence `skillgen check` prints for a group-writable config dir.
+  const problemList = [
+    {
+      code: 'config-dir-writable',
+      message: `writable by group or others, so another local user could replace your credentials or config.toml; fix: chmod 700 ${state.settings.config_dir}`,
+    },
+  ];
   return {
     version: '0.2.0',
     provider: active,
     providers: providersPayload(),
     secrets: secretList(),
     settings: state.settings,
-    problems: missing,
+    problem_list: problemList,
+    problems: missing + problemList.length,
   };
 }
 
@@ -736,7 +745,15 @@ async function handleApi(req, res, url) {
         : `${outdatedSkills.length} skill${outdatedSkills.length === 1 ? '' : 's'} may be outdated: ${outdatedSkills
             .map((status) => status.name)
             .join(', ')}.`;
-    return ok(res, { statuses, summary: { text: summary, outdated_skills: outdatedSkills.length } });
+    const checkedSkills = statuses.filter((status) => status.state !== 'unknown').length;
+    return ok(res, {
+      statuses,
+      summary: {
+        text: summary,
+        outdated_skills: outdatedSkills.length,
+        checked_skills: checkedSkills,
+      },
+    });
   }
 
   if (path === '/api/stale/refresh' && method === 'POST') {

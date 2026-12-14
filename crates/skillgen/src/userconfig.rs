@@ -251,6 +251,25 @@ pub fn permissions_too_open(mode: u32) -> bool {
     mode & 0o077 != 0
 }
 
+/// The problem sentence `skillgen check` prints (after `PROBLEM: `) when the config directory is
+/// writable by group or others, including the exact fix command. `GET /api/status` reports the
+/// same text, so the terminal and the web never disagree.
+pub fn config_dir_writable_problem(dir: &Path) -> String {
+    format!(
+        "writable by group or others, so another local user could replace your credentials or config.toml; fix: chmod 700 {}",
+        dir.display()
+    )
+}
+
+/// The problem sentence `skillgen check` prints (after `PROBLEM: `) when the credentials file is
+/// readable by group or others, including the exact fix command. Shared with `GET /api/status`.
+pub fn credentials_readable_problem(dir: &Path) -> String {
+    format!(
+        "readable by group or others; fix: chmod 600 {}",
+        credentials_path(dir).display()
+    )
+}
+
 /// Permission bits of `path`, `None` when it cannot be read or on non-Unix targets.
 #[cfg(unix)]
 pub fn file_mode(path: &Path) -> Option<u32> {

@@ -49,6 +49,9 @@ pub struct SkillStatus {
     pub outdated: Vec<StaleClaim>,
     /// `false` when the check was throttled and the cached verdict was reused.
     pub checked: bool,
+    /// A verdict exists: checked now, or reused from the cache. `false` when there is no cache
+    /// entry yet and when the check failed, so "never checked" is never reported as "current".
+    pub known: bool,
     pub llm_used: bool,
     pub error: Option<String>,
 }
@@ -58,6 +61,8 @@ pub struct Summary {
     pub outdated_skills: usize,
     pub outdated_claims: usize,
     pub errors: usize,
+    /// Statuses with a real verdict (`known`); `0` means nothing has been checked yet.
+    pub checked_skills: usize,
     pub text: String,
 }
 
@@ -303,6 +308,7 @@ fn failed(skill_path: &Path, error: String) -> SkillStatus {
         name: fallback_name(skill_path),
         outdated: Vec::new(),
         checked: false,
+        known: false,
         llm_used: false,
         error: Some(error),
     }
@@ -329,11 +335,14 @@ pub fn check_skill(
         .as_ref()
         .is_some_and(|e| e.body_hash != content_hash(&skill.body));
     if !force && !edited && !due(entry.as_ref(), now, interval_secs) {
+        let cached = entry.is_some();
         return Ok(SkillStatus {
             skill_path: skill_path.to_path_buf(),
             name: skill.name.clone(),
             outdated: entry.map(|e| e.last_outdated).unwrap_or_default(),
             checked: false,
+            // A throttled check reuses the cached verdict, so the user still has an answer.
+            known: cached,
             llm_used: false,
             error: None,
         });
@@ -377,6 +386,8 @@ pub fn check_skill(
         name: skill.name.clone(),
         outdated,
         checked: true,
+        // The check ran here; a cache write failure is still an error, so no verdict is promised.
+        known: error.is_none(),
         llm_used,
         error,
     })
@@ -417,6 +428,7 @@ pub fn check_all(
 /// Deterministic short message for the banner/notification, sorted by skill name.
 pub fn summary(statuses: &[SkillStatus]) -> Summary {
     let errors = statuses.iter().filter(|s| s.error.is_some()).count();
+    let checked_skills = statuses.iter().filter(|s| s.known).count();
     let mut outdated: Vec<&SkillStatus> =
         statuses.iter().filter(|s| !s.outdated.is_empty()).collect();
     outdated.sort_by(|a, b| a.name.cmp(&b.name));
@@ -429,7 +441,10 @@ pub fn summary(statuses: &[SkillStatus]) -> Summary {
             many
         }
     }
-    let mut text = if outdated_skills == 0 {
+    let mut text = if checked_skills == 0 {
+        // Nothing has a verdict yet: "all current" would be a lie.
+        "No skills have been checked yet. Run `skillgen stale` to check them.".to_string()
+    } else if outdated_skills == 0 {
         "All checked skills look current.".to_string()
     } else {
         let listed: Vec<String> = outdated
@@ -465,6 +480,7 @@ pub fn summary(statuses: &[SkillStatus]) -> Summary {
         outdated_skills,
         outdated_claims,
         errors,
+        checked_skills,
         text,
     }
 }
@@ -613,6 +629,7 @@ mod tests {
             name: name.into(),
             outdated,
             checked: true,
+            known: true,
             llm_used: false,
             error: None,
         }
@@ -1165,6 +1182,117 @@ mod tests {
             "{}",
             out.text
         );
+    }
+
+    #[test]
+    fn summary_says_nothing_has_been_checked_when_no_status_is_known() {
+        let mut unchecked = status("a", vec![]);
+        unchecked.known = false;
+        unchecked.checked = false;
+        let out = summary(&[unchecked.clone()]);
+        assert_eq!(out.checked_skills, 0);
+        assert_eq!(
+            out.text,
+            "No skills have been checked yet. Run `skillgen stale` to check them."
+        );
+        // Errors are still mentioned, and no "current" claim is made.
+        let mut broken = status("b", vec![]);
+        broken.known = false;
+        broken.checked = false;
+        broken.error = Some("no key".into());
+        let out = summary(&[unchecked, broken]);
+        assert_eq!((out.errors, out.checked_skills), (1, 0));
+        assert_eq!(
+            out.text,
+            "No skills have been checked yet. Run `skillgen stale` to check them. 1 skill could not be checked."
+        );
+    }
+
+    #[test]
+    fn summary_counts_known_skills_and_keeps_the_current_wording() {
+        let mut unchecked = status("b", vec![]);
+        unchecked.known = false;
+        unchecked.checked = false;
+        let out = summary(&[status("a", vec![]), unchecked]);
+        assert_eq!(out.checked_skills, 1);
+        assert_eq!(out.text, "All checked skills look current.");
+
+        let mut unchecked2 = status("z", vec![]);
+        unchecked2.known = false;
+        unchecked2.checked = false;
+        let out = summary(&[status("rust-cli", vec![local_stale()]), unchecked2]);
+        assert_eq!((out.checked_skills, out.outdated_skills), (1, 1));
+        assert!(
+            out.text.starts_with("1 skill may be outdated: rust-cli"),
+            "{}",
+            out.text
+        );
+    }
+
+    #[test]
+    fn check_skill_sets_known_only_when_a_verdict_exists() {
+        let dir = Scratch::new("known");
+        let cache = StaleCache::new(dir.path());
+        let path = PathBuf::from("/skills/demo");
+        let sources: Vec<Box<dyn Source>> = vec![];
+        let asked = calls();
+        // No cache entry and a failing model call: there is no verdict.
+        let failed = check_skill(
+            &path,
+            &skill(),
+            BODY,
+            &cache,
+            &sources,
+            failing_asker("no key", &asked),
+            1_000,
+            false,
+            DEFAULT_INTERVAL_SECS,
+        )
+        .unwrap();
+        assert!(!failed.known && !failed.checked && failed.error.is_some());
+        // A fresh check produced a verdict.
+        let fresh = check_skill(
+            &path,
+            &skill(),
+            BODY,
+            &cache,
+            &sources,
+            asker(CLAIMS, &asked),
+            1_001,
+            false,
+            DEFAULT_INTERVAL_SECS,
+        )
+        .unwrap();
+        assert!(fresh.known && fresh.checked && fresh.error.is_none());
+        // The throttled branch reuses the cached verdict: still known, without a check.
+        let throttled = check_skill(
+            &path,
+            &skill(),
+            BODY,
+            &cache,
+            &sources,
+            asker(CLAIMS, &asked),
+            1_060,
+            false,
+            DEFAULT_INTERVAL_SECS,
+        )
+        .unwrap();
+        assert!(throttled.known && !throttled.checked);
+        // A rewritten skill with a failing model call loses its verdict again.
+        let edited = Skill::new("demo", "Demo skill", "Use clap 4.").unwrap();
+        let lost = check_skill(
+            &path,
+            &edited,
+            "Use clap 4.",
+            &cache,
+            &sources,
+            failing_asker("model down", &asked),
+            1_061,
+            false,
+            DEFAULT_INTERVAL_SECS,
+        )
+        .unwrap();
+        assert!(!lost.known && !lost.checked && lost.error.is_some());
     }
 
     // ---- notification ----

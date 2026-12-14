@@ -59,6 +59,7 @@ export const en = {
   'home.secretUnset': 'not set',
   'home.problems': 'Problems reported by skillgen',
   'home.problemsNone': 'No problems.',
+  'home.problemList': 'Problems you must fix',
   'home.dir': 'Configuration folder',
   'home.outDir': 'Skills folder',
   'home.version': 'skillgen {version}',
