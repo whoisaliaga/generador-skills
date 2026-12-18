@@ -877,9 +877,22 @@ mod tests {
         let runs = h.notifier.runs.borrow();
         assert_eq!(runs.len(), 1);
         let (program, argv) = &runs[0];
-        assert_eq!(program, "notify-send", "separate argv, never a shell line");
-        assert_eq!(argv[0], NOTIFY_TITLE);
-        assert!(argv[1].contains("1 skill may be outdated"), "{argv:?}");
+        // The notifier is the one for this OS: notify-send on Linux, osascript on macOS.
+        // Either way it is a program plus separate arguments, never a shell line.
+        let (want_program, want_argv) =
+            notification_command(std::env::consts::OS, NOTIFY_TITLE, "x").expect("supported OS");
+        assert_eq!(program, &want_program, "separate argv, never a shell line");
+        assert_eq!(argv.len(), want_argv.len(), "{argv:?}");
+        let joined = argv.join(" ");
+        assert!(joined.contains(NOTIFY_TITLE), "{argv:?}");
+        assert!(joined.contains("1 skill may be outdated"), "{argv:?}");
+        if std::env::consts::OS == "macos" {
+            assert_eq!(argv[0], "-e", "osascript takes its script as one argument");
+            assert!(
+                !argv.iter().any(|a| a == "sh" || a == "bash" || a == "-c"),
+                "{argv:?}"
+            );
+        }
         drop(runs);
 
         let clean = Harness::new();
