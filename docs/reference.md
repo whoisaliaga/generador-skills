@@ -11,7 +11,11 @@ introduction and the install steps, see the [README](../README.md).
 cargo run --bin skillgen
 ```
 
-The start screen offers `c` (create), `u` (update) and Esc/`q` (quit).
+The start screen offers `c` (create), `g` (guided create), `u` (update) and Esc/`q` (quit).
+It also shows a one-line banner read from the staleness cache only (no network, no model, no
+writes): a warning naming the skills whose cached verdict is outdated (`Press u to update`), a
+dim tip to run `skillgen stale` when no skill has a cached verdict yet, or nothing when every
+known skill is current. A missing or corrupt cache shows nothing and never blocks the menu.
 
 **Create:** fill the form, press Enter to generate, review the preview, then `s` to save
 `<output dir>/<name>/SKILL.md` (`o` overwrites an existing one; the output dir defaults to
@@ -116,6 +120,30 @@ skillgen update ~/.agents/skills/my-skill --yes    # writes the proposed changes
   exists, lint errors), `2` usage or validation error (unknown/missing flag value, invalid name,
   empty purpose).
 
+### AI-guided creation: `--idea` and `--guided`
+
+```bash
+skillgen create --idea "a skill for reviewing Rust error handling"
+skillgen create --idea "a skill for reviewing Rust error handling" --guided
+```
+
+`--idea` lets the AI propose the whole skill from one rough idea, with no questions: name,
+purpose, stack, level, language and trigger phrases. The trigger phrases are appended to the
+purpose as `Trigger phrases: a; b; c`, the proposal is printed on stderr (the same fields as the
+JSON `proposal`), and the normal create flow (lint, `--dry-run`, `--overwrite`, `--out`, exit
+codes) runs unchanged. Because the name is only known after the proposal, the already-exists
+check runs after the proposal call and before the create call (with the same message and exit
+code). `--idea` conflicts with `--name` and `--purpose`; `--stack`, `--level` and `--language`
+override the proposed values.
+
+`--idea ... --guided` adds an interactive interview before the proposal and requires an
+interactive terminal (stdin and stdout must be a TTY; otherwise exit 2 with nothing called and
+no model call). It prints the AI summary, then each question with its `why` and numbered
+suggestions: type free text, type a number to pick a suggestion, or press Enter to skip. Then
+the proposal is printed and you are asked `Continue with this proposal? [Y/n]`; `n` aborts with
+exit 130 and writes nothing. Ctrl-C or Esc at any prompt also exits 130, writes nothing and
+restores the terminal. `--json` is not allowed with `--guided` (usage error, exit 2).
+
 **`skillgen update <path> [--yes]`** takes a `SKILL.md` or a skill folder and runs the same
 pipeline as the TUI update mode (the five registries; Tavily web fallback only when
 `TAVILY_API_KEY` is set). It prints one block per claim (with its `source:` line), then the diff
@@ -155,6 +183,78 @@ is done (`Topics: needs TAVILY_API_KEY` when no key is set). Press `t` to open a
 be selected or accepted and are never written.
 
 Unknown subcommands or flags print the usage and exit 2.
+
+## Stay up to date: `skillgen stale`
+
+```bash
+skillgen stale [--force] [--notify] [--fail-on-outdated] [--interval-hours N] [--schedule-help]
+```
+
+Checks every installed skill (`<output dir>/<name>/SKILL.md`) for outdated version claims using
+the same staleness cache as the web interface (`SKILLGEN_CACHE_DIR`, then
+`$XDG_CACHE_HOME/skillgen`, `~/.cache/skillgen`, `%LOCALAPPDATA%\skillgen`). Claims are
+re-extracted only when the skill body changed, and a skill is re-checked at most once a day
+(`--interval-hours N` changes that to N positive hours; `--force` ignores the interval). Registry
+lookups happen only when a check is due; web claims are never sent to a registry source.
+
+Each skill gets one line on stdout:
+
+```text
+<name>: current
+<name>: outdated (clap 3 -> 4, react 17 -> 19)
+<name>: not checked yet
+<name>: error: <message>
+```
+
+followed by the summary text. Exit codes: `0` ok; `3` when `--fail-on-outdated` is passed and
+at least one skill is outdated; `1` a runtime failure that stopped the whole run (unreadable
+skills folder, or the provider is not configured while a skill needed a model call and none
+could be checked); `2` usage error (unknown/duplicate flag, bad interval). A per-skill error
+never aborts the others.
+
+`--notify` sends a desktop notification when (and only when) something is outdated, through
+`notify-send` on Linux or `osascript` on macOS, as a program with separate arguments (no shell);
+a missing notifier or any failure is only a note on stderr and never changes the exit code. The
+body is the summary text and never contains secrets.
+
+`--schedule-help` prints ready-to-paste cron, systemd user service/timer and macOS launchd
+plist snippets that run `skillgen stale --notify`, then exits 0 without reading config, without
+network and without installing or changing anything. Scheduled jobs have no shell environment,
+so the keys must live in the user config folder (run `skillgen setup`). The snippets use the
+absolute path of the running executable (or `skillgen` when it cannot be resolved):
+
+```text
+# cron
+0 9 * * * /usr/local/bin/skillgen stale --notify
+
+# systemd user service + timer
+[Service]
+ExecStart=/usr/local/bin/skillgen stale --notify
+[Timer]
+OnCalendar=*-*-* 09:00:00
+
+# macOS launchd (~/Library/LaunchAgents/com.skillgen.stale.plist)
+<plist version="1.0">
+  ... com.skillgen.stale ...
+</plist>
+```
+
+`--json` (schema `skillgen/1`, command `stale`) prints one object on stdout and the human text
+on stderr, with the same exit codes:
+
+```text
+stale:   {"ok":bool,
+          "summary":{"text":str, "outdated_skills":N, "outdated_claims":N, "errors":N,
+                     "checked_skills":N},
+          "skills":[{"name":str, "path":str, "state":"current|outdated|unknown|error",
+                     "checked":bool, "llm_used":bool,
+                     "outdated":[{"subject":str, "registry":str, "stated":str,
+                                  "latest":str, "source_url":str}],
+                     "error":str|null}]}
+```
+
+`state` is `current`, `outdated`, `unknown` (no cached verdict) or `error`; `checked` is true
+only when the check ran on this invocation (false when the cached verdict was reused).
 
 ## Install once, run anywhere: `skillgen init`
 
@@ -397,7 +497,7 @@ The frontmatter is read line by line (no YAML library), so unusual YAML may be m
 
 ## JSON output (`--json`)
 
-`skillgen create|update|suggest|lint|check|init` accept `--json` anywhere after (or right before)
+`skillgen create|stale|update|suggest|lint|check|init` accept `--json` anywhere after (or right before)
 the subcommand, e.g. `skillgen update --json path --yes` or `skillgen lint path --json`. Without
 `--json` every command behaves exactly as described above.
 
@@ -406,8 +506,8 @@ Rules (stable schema `skillgen/1`):
 - **stdout carries exactly one JSON object** per invocation and nothing else (pretty-printed, no
   ANSI colours). Everything a human would read (lint lines, claim rows, diff, `Saved`/`Updated`,
   the /reload hint, notes, warnings, errors, the dry-run SKILL.md text) goes to **stderr**.
-- Every object has `"schema": "skillgen/1"` and `"command"` (`create`, `update`, `suggest`,
-  `lint`, `check` or `init`).
+- Every object has `"schema": "skillgen/1"` and `"command"` (`create`, `stale`, `update`,
+  `suggest`, `lint`, `check` or `init`).
 - **Exit codes are the same as without `--json`.** A runtime failure still prints its object
   (`ok: false`, `error` set where the schema has it).
 - Usage errors (unknown subcommand, bad or repeated flag, `--json` twice, `--json` with no
@@ -418,7 +518,9 @@ Rules (stable schema `skillgen/1`):
 create:  {"ok":bool, "path":string|null, "written":bool, "dry_run":bool,
           "lint":{"errors":N, "warnings":N, "tokens":N,
                   "findings":[{"severity":"error|warning", "code":str, "message":str}]} | null,
-          "error":string|null}
+          "error":string|null,
+          "proposal":{"name":str, "purpose":str, "stack":str, "level":str, "language":str,
+                      "triggers":[str], "notes":str} | null}
 update:  {"ok":bool, "path":string, "written":bool,
           "items":[{"subject":str, "registry":str, "stated":str,
                     "verdict":"current|outdated|unverified", "latest":str|null,
@@ -441,6 +543,14 @@ check:   {"ok":bool,
           "live":[{"service":str, "ok":bool, "detail":str}] | null, "problems":N}
 init:    {"ok":bool, "config_dir":str|null, "created":[str], "kept":[str],
           "warnings":[str], "error":str|null}
+stale:   {"ok":bool,
+          "summary":{"text":str, "outdated_skills":N, "outdated_claims":N, "errors":N,
+                     "checked_skills":N},
+          "skills":[{"name":str, "path":str, "state":"current|outdated|unknown|error",
+                     "checked":bool, "llm_used":bool,
+                     "outdated":[{"subject":str, "registry":str, "stated":str,
+                                  "latest":str, "source_url":str}],
+                     "error":str|null}]}
 ```
 
 Field notes:
@@ -449,10 +559,17 @@ Field notes:
 - `create`: `path` is `null` only when validation failed before a target was known; `lint` is
   `null` when no skill was generated (refused before or during the LLM call); `written` is `false`
   on every refusal (already exists, lint errors) and in a `--dry-run` (`dry_run: true`).
+  `proposal` is the AI proposal of `create --idea` (effective values after `--stack`, `--level`,
+  `--language` overrides) and `null` when `--idea` was not used; `--json` with `--guided` is a
+  usage error (exit 2).
 - `update`: `written` is `false` without `--yes`. `changed` is `true` for an accepted proposed
   change (`old` -> `new`). `reason` is the unverified reason, or why an outdated claim got no
   change. `diff` is one unified diff hunk of the whole file (`---`/`+++`/`@@` headers, lines
   prefixed by space, `-` or `+`); `""` when there is nothing to update.
+- `stale`: `path` is the skill's `SKILL.md`; `state` is `current`, `outdated`, `unknown` (no
+  cached verdict) or `error`; `checked` is true only when the check ran on this invocation
+  (false when the cached verdict was reused); `outdated` lists the outdated claims with their
+  source URLs; `error` is per-skill and never aborts the others.
 - `lint`: an unreadable file gives `ok: false` with zero counts and `findings: []` (exit 2; the
   reason is on stderr).
 - `check`: `problems` per secret are the same messages as the text report (including

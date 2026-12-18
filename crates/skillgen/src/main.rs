@@ -9,6 +9,8 @@ use skillgen_export::ExportError;
 use skillgen_llm::{chat, Config, Usage};
 use skillgen_research::{CratesIo, EndOfLife, GitHubReleases, Npm, PyPi, Source, WebSearch};
 use skillgen_tui::check;
+use skillgen_tui::guided::{self, Effect as GuidedEffect, GuidedFlow, Screen as GuidedScreen};
+use skillgen_tui::stale_cmd::{self, Deps, RealNotifier};
 use skillgen_tui::update::{
     entry_row, item_row, start_choice, topic_block, topics_for, topics_line, web_search_from_env,
     Effect, Key, Screen as UpdateScreen, StartChoice, Topics, UpdateFlow,
@@ -24,6 +26,7 @@ use std::path::{Path, PathBuf};
 
 enum Screen {
     Start,
+    Guided(GuidedFlow),
     Update(UpdateFlow),
     Form,
     Preview {
@@ -39,6 +42,8 @@ struct App {
     form: Form,
     file: FileConfig,
     status: String,
+    out_dir: String,
+    cache_dir: PathBuf,
 }
 
 fn generate(prefs: &Prefs, file: &FileConfig) -> Result<(Skill, Option<Usage>), String> {
@@ -115,6 +120,9 @@ fn to_key(code: KeyCode) -> Key {
         KeyCode::Esc => Key::Esc,
         KeyCode::Up => Key::Up,
         KeyCode::Down => Key::Down,
+        KeyCode::Tab => Key::Tab,
+        KeyCode::BackTab => Key::BackTab,
+        KeyCode::Backspace => Key::Backspace,
         _ => Key::Other,
     }
 }
@@ -253,6 +261,26 @@ fn draw_update(
     }
 }
 
+fn draw_form_fields(f: &mut Frame, form: &Form, area: ratatui::layout::Rect) {
+    let rows = Layout::vertical(vec![Constraint::Length(3); form.fields.len()]).split(area);
+    for (i, field) in form.fields.iter().enumerate() {
+        let focused = i == form.focus;
+        let style = if focused {
+            Style::new().fg(Color::Cyan)
+        } else {
+            Style::new()
+        };
+        let cursor = if focused { "█" } else { "" };
+        let p = Paragraph::new(format!("{}{}", field.value, cursor)).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(field.label)
+                .border_style(style),
+        );
+        f.render_widget(p, rows[i]);
+    }
+}
+
 fn draw(f: &mut Frame, app: &App) {
     let [main, status, help] = Layout::vertical([
         Constraint::Min(3),
@@ -263,37 +291,132 @@ fn draw(f: &mut Frame, app: &App) {
     let mut status_text = app.status.as_str();
     match &app.screen {
         Screen::Start => {
-            let text =
-                "skillgen\n\n  c  create a new skill\n  u  update an existing skill\n  q  quit";
+            let mut lines = vec![
+                Line::from("skillgen"),
+                Line::from(""),
+                Line::from("  c  create a new skill"),
+                Line::from("  g  guided create (the AI interviews you)"),
+                Line::from("  u  update an existing skill"),
+                Line::from("  q  quit"),
+            ];
+            if let Some(banner) = stale_cmd::banner_for(Path::new(&app.out_dir), &app.cache_dir) {
+                lines.push(Line::from(""));
+                let style = if banner == stale_cmd::BANNER_TIP {
+                    Style::new().add_modifier(Modifier::DIM)
+                } else {
+                    Style::new().fg(Color::Yellow)
+                };
+                lines.push(Line::from(Span::styled(banner, style)));
+            }
             f.render_widget(
-                Paragraph::new(text).block(Block::default().borders(Borders::ALL).title("Start")),
+                Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title("Start")),
                 main,
             );
-            hint(f, help, "c create · u update · Esc/q quit");
+            hint(f, help, "c create · g guided · u update · Esc/q quit");
+        }
+        Screen::Guided(flow) => {
+            status_text = flow.status.as_str();
+            match &flow.screen {
+                GuidedScreen::Idea { input } => {
+                    let p = Paragraph::new(format!("{input}█"))
+                        .wrap(Wrap { trim: false })
+                        .block(
+                            Block::default()
+                                .borders(Borders::ALL)
+                                .title("Guided create: your rough idea"),
+                        );
+                    f.render_widget(p, main);
+                    hint(f, help, "Type a rough idea · Enter continue · Esc back");
+                }
+                GuidedScreen::Asking => {
+                    let p = Paragraph::new(guided::ASKING).block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .title("Guided create"),
+                    );
+                    f.render_widget(p, main);
+                    hint(f, help, "Asking the AI…");
+                }
+                GuidedScreen::Interview { index, input } => {
+                    let mut lines: Vec<Line> = Vec::new();
+                    let total = flow.interview.questions.len();
+                    if let Some(q) = flow.interview.questions.get(*index) {
+                        lines.push(Line::from(Span::styled(
+                            format!("{}/{}  {}", index + 1, total, q.question),
+                            Style::new().add_modifier(Modifier::BOLD),
+                        )));
+                        if !q.why.is_empty() {
+                            lines.push(Line::from(Span::styled(
+                                format!("why: {}", q.why),
+                                Style::new().add_modifier(Modifier::DIM),
+                            )));
+                        }
+                        for (n, suggestion) in q.suggestions.iter().enumerate() {
+                            lines.push(Line::from(format!("  {}. {}", n + 1, suggestion)));
+                        }
+                        lines.push(Line::from(""));
+                        lines.push(Line::from(format!("> {input}█")));
+                    }
+                    let p = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .title("Guided create: interview"),
+                    );
+                    f.render_widget(p, main);
+                    hint(
+                        f,
+                        help,
+                        "Type an answer or number · Enter next · Tab skip · Esc back",
+                    );
+                }
+                GuidedScreen::Building => {
+                    let p = Paragraph::new(guided::BUILDING).block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .title("Guided create"),
+                    );
+                    f.render_widget(p, main);
+                    hint(f, help, "Building the proposal…");
+                }
+                GuidedScreen::Proposal { form } => {
+                    let mut header: Vec<Line> = Vec::new();
+                    if !flow.summary.is_empty() {
+                        header.push(Line::from(Span::styled(
+                            format!("AI summary: {}", flow.summary),
+                            Style::new().fg(Color::Cyan),
+                        )));
+                    }
+                    if !flow.triggers.is_empty() {
+                        header.push(Line::from(format!(
+                            "Triggers: {}",
+                            flow.triggers.join(", ")
+                        )));
+                    }
+                    let body_area = if header.is_empty() {
+                        main
+                    } else {
+                        let [head_area, body] = Layout::vertical([
+                            Constraint::Length(header.len() as u16),
+                            Constraint::Min(3),
+                        ])
+                        .areas(main);
+                        f.render_widget(
+                            Paragraph::new(header).wrap(Wrap { trim: false }),
+                            head_area,
+                        );
+                        body
+                    };
+                    draw_form_fields(f, form, body_area);
+                    hint(f, help, "Tab/↑↓ move · Enter generate · Esc back");
+                }
+            }
         }
         Screen::Update(flow) => {
             draw_update(f, flow, main, help);
             status_text = flow.status.as_str();
         }
         Screen::Form => {
-            let rows =
-                Layout::vertical(vec![Constraint::Length(3); app.form.fields.len()]).split(main);
-            for (i, field) in app.form.fields.iter().enumerate() {
-                let focused = i == app.form.focus;
-                let style = if focused {
-                    Style::new().fg(Color::Cyan)
-                } else {
-                    Style::new()
-                };
-                let cursor = if focused { "█" } else { "" };
-                let p = Paragraph::new(format!("{}{}", field.value, cursor)).block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .title(field.label)
-                        .border_style(style),
-                );
-                f.render_widget(p, rows[i]);
-            }
+            draw_form_fields(f, &app.form, main);
             f.render_widget(
                 Paragraph::new("Tab/↑↓ move · Enter generate · Esc quit")
                     .style(Style::new().add_modifier(Modifier::DIM)),
@@ -369,11 +492,15 @@ fn draw(f: &mut Frame, app: &App) {
 
 fn run(terminal: &mut DefaultTerminal, file: FileConfig) -> std::io::Result<()> {
     let out_dir = file.out_dir(|k| std::env::var(k).ok());
+    let cache_dir = skillgen_tui::web::cache_dir(|k| std::env::var(k).ok())
+        .unwrap_or_else(|| PathBuf::from(".cache"));
     let mut app = App {
         screen: Screen::Start,
         form: Form::with_out_dir(&out_dir),
         file,
         status: String::new(),
+        out_dir: out_dir.clone(),
+        cache_dir,
     };
     loop {
         terminal.draw(|f| draw(f, &app))?;
@@ -390,11 +517,68 @@ fn run(terminal: &mut DefaultTerminal, file: FileConfig) -> std::io::Result<()> 
             Screen::Start => match start_choice(to_key(key.code)) {
                 Some(StartChoice::Quit) => return Ok(()),
                 Some(StartChoice::Create) => app.screen = Screen::Form,
+                Some(StartChoice::Guided) => {
+                    app.status.clear();
+                    app.screen = Screen::Guided(GuidedFlow::open(Path::new(&out_dir)));
+                }
                 Some(StartChoice::Update) => {
                     app.screen = Screen::Update(UpdateFlow::open(Path::new(&out_dir)))
                 }
                 None => {}
             },
+            Screen::Guided(flow) => {
+                let effect = flow.key(to_key(key.code));
+                match effect {
+                    GuidedEffect::None => {}
+                    GuidedEffect::Exit => {
+                        app.status.clear();
+                        app.screen = Screen::Start;
+                    }
+                    GuidedEffect::Interview => {
+                        terminal.draw(|f| draw(f, &app))?;
+                        let file = app.file.clone();
+                        let next = {
+                            let Screen::Guided(flow) = &mut app.screen else {
+                                unreachable!()
+                            };
+                            flow.interview(llm_ask(&file))
+                        };
+                        if next == GuidedEffect::Propose {
+                            terminal.draw(|f| draw(f, &app))?;
+                            let file = app.file.clone();
+                            let Screen::Guided(flow) = &mut app.screen else {
+                                unreachable!()
+                            };
+                            flow.propose(llm_ask(&file));
+                        }
+                    }
+                    GuidedEffect::Propose => {
+                        terminal.draw(|f| draw(f, &app))?;
+                        let file = app.file.clone();
+                        let Screen::Guided(flow) = &mut app.screen else {
+                            unreachable!()
+                        };
+                        flow.propose(llm_ask(&file));
+                    }
+                    GuidedEffect::Generate(prefs) => {
+                        app.status = "Generating…".into();
+                        terminal.draw(|f| draw(f, &app))?;
+                        match generate(&prefs, &app.file) {
+                            Ok((skill, usage)) => {
+                                app.status.clear();
+                                let preview = Box::new(CreatePreview::new(skill, &app.file.meta()));
+                                app.screen = Screen::Preview {
+                                    preview,
+                                    prefs,
+                                    usage,
+                                    scroll: 0,
+                                };
+                            }
+                            Err(e) => app.status = e,
+                        }
+                    }
+                }
+            }
             Screen::Update(flow) => match flow.key(to_key(key.code)) {
                 Effect::None => {}
                 Effect::Exit => {
@@ -622,6 +806,53 @@ fn main() -> std::io::Result<()> {
                 cli::create_json(&a, &file, &env, ask, out, err)
             } else {
                 cli::create(&a, &file, &env, ask, out, err)
+            };
+            std::process::exit(code)
+        }
+        Ok((check::Cmd::Stale(a), json)) => {
+            if a.schedule_help {
+                let code = stale_cmd::schedule_help(&stale_cmd::exe_path(), out);
+                std::process::exit(code)
+            }
+            let file = load_cli_config();
+            let out_dir = PathBuf::from(file.out_dir(|k| std::env::var(k).ok()));
+            let cache_dir = skillgen_tui::web::cache_dir(|k| std::env::var(k).ok())
+                .unwrap_or_else(|| PathBuf::from(".cache"));
+            let ask = |system: &str, user: &str| -> Result<String, String> {
+                let cfg = Config::from_lookup(|k| file.lookup(k, |k| std::env::var(k).ok()))
+                    .map_err(|e| e.to_string())?;
+                chat(&cfg, system, user)
+                    .map(|r| r.content)
+                    .map_err(|e| e.to_string())
+            };
+            let provider_error = Config::from_lookup(|k| file.lookup(k, |k| std::env::var(k).ok()))
+                .err()
+                .map(|e| e.to_string());
+            let token = std::env::var("GITHUB_TOKEN")
+                .ok()
+                .filter(|t| !t.trim().is_empty());
+            let sources: Vec<Box<dyn Source>> = vec![
+                Box::new(CratesIo::new()),
+                Box::new(Npm::new()),
+                Box::new(PyPi::new()),
+                Box::new(EndOfLife::new()),
+                Box::new(GitHubReleases::new(token)),
+            ];
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let deps = Deps {
+                sources: &sources,
+                ask: &ask,
+                now,
+                notifier: &RealNotifier,
+                provider_error: provider_error.as_deref(),
+            };
+            let code = if json {
+                stale_cmd::run_json(&out_dir, &cache_dir, &a, &deps, out, err)
+            } else {
+                stale_cmd::run(&out_dir, &cache_dir, &a, &deps, out, err)
             };
             std::process::exit(code)
         }

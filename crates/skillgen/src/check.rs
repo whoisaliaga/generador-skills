@@ -3,6 +3,7 @@
 //! Nothing in this module stores a secret value in a struct, so `Debug` output is safe too.
 //! Live checks read the key from the lookup only to build the `Authorization` header.
 use crate::cli::{parse_create, parse_suggest, parse_update, CreateArgs};
+use crate::stale_cmd::{parse_stale, StaleArgs};
 use crate::userconfig::{choose_toml, TomlChoice};
 use crate::{default_out_dir, DefaultFrom, FileConfig};
 use skillgen_llm::{CommandRunner, Provider, RealRunner};
@@ -13,9 +14,9 @@ pub const KEYS: [&str; 3] = ["LLM_API_KEY", "TAVILY_API_KEY", "GITHUB_TOKEN"];
 pub const DEFAULT_TAVILY_URL: &str = "https://api.tavily.com";
 pub const DEFAULT_GITHUB_URL: &str = "https://api.github.com";
 pub const LIVE_TIMEOUT: Duration = Duration::from_secs(8);
-pub const USAGE: &str = "usage:\n  skillgen                 start the interactive TUI\n  skillgen check           diagnose secrets and settings (never prints secret values)\n  skillgen check --live    also ask each service whether it accepts the key (spends 1 Tavily credit)\n  skillgen lint <path>     lint a SKILL.md or skill folder (exit 0 ok/warnings, 1 errors, 2 usage/unreadable)\n  skillgen create --name <n> --purpose <text> [--stack <s>] [--level <l>] [--language <lang>]\n                  [--out <dir>] [--overwrite] [--dry-run]\n                           generate a skill without the TUI; never writes when lint finds errors\n                           (exit 0 written/dry run ok, 1 runtime failure, 2 usage/validation)\n  skillgen update <path> [--yes]\n                           check a SKILL.md or skill folder against the registries and show the diff;\n                           writes only with --yes (exit 0 ok, 1 runtime failure, 2 usage/unreadable)\n  skillgen suggest <path>  report up to 5 topics the market covers and the skill does not, each with a\n                           search-result URL (needs TAVILY_API_KEY); never edits the skill\n                           (exit 0 ok, 1 runtime failure, 2 usage/unreadable)\n  skillgen serve [--port N] [--no-open]\n                           start the local web interface on 127.0.0.1 only (default port 4747,\n                           random free port when busy); prints the link that carries the session\n                           token (exit 0 ok, 1 startup failure, 2 usage)\n  skillgen init [--force]\n                           create the user config directory with a commented config.toml and a\n                           private credentials file; existing files are kept unless --force\n                           (exit 0 ok, 1 I/O failure or no config dir, 2 usage)\n  skillgen setup           guided wizard: explains why each tool and key is used, asks for the\n                           values with hidden input, validates and saves them, then offers to\n                           verify them (needs an interactive terminal; exit 0 ok, 1 runtime\n                           failure, 2 no interactive terminal or usage, 130 cancelled)\n  skillgen --version | -V  print the version and exit 0 (no config file is read)
+pub const USAGE: &str = "usage:\n  skillgen                 start the interactive TUI\n  skillgen check           diagnose secrets and settings (never prints secret values)\n  skillgen check --live    also ask each service whether it accepts the key (spends 1 Tavily credit)\n  skillgen lint <path>     lint a SKILL.md or skill folder (exit 0 ok/warnings, 1 errors, 2 usage/unreadable)\n  skillgen create --name <n> --purpose <text> [--stack <s>] [--level <l>] [--language <lang>]\n                  [--out <dir>] [--overwrite] [--dry-run]\n                           generate a skill without the TUI; never writes when lint finds errors\n                           (exit 0 written/dry run ok, 1 runtime failure, 2 usage/validation)\n  skillgen create --idea <text> [--guided] [--stack <s>] [--level <l>] [--language <lang>]\n                  [--out <dir>] [--overwrite] [--dry-run]\n                           the AI proposes the whole skill from a rough idea (--guided interviews\n                           you first, needs an interactive terminal; exit 130 cancelled); --idea\n                           conflicts with --name and --purpose\n                           (exit 0 ok, 1 runtime failure, 2 usage/validation/not a terminal)\n  skillgen stale [--force] [--notify] [--fail-on-outdated] [--interval-hours N]\n                 [--schedule-help]\n                           check installed skills for outdated versions using the cached claims;\n                           exit 0 ok, 1 runtime failure, 2 usage, 3 outdated with\n                           --fail-on-outdated; --schedule-help prints cron/systemd/launchd\n                           snippets and exits 0 without reading config\n  skillgen update <path> [--yes]\n                           check a SKILL.md or skill folder against the registries and show the diff;\n                           writes only with --yes (exit 0 ok, 1 runtime failure, 2 usage/unreadable)\n  skillgen suggest <path>  report up to 5 topics the market covers and the skill does not, each with a\n                           search-result URL (needs TAVILY_API_KEY); never edits the skill\n                           (exit 0 ok, 1 runtime failure, 2 usage/unreadable)\n  skillgen serve [--port N] [--no-open]\n                           start the local web interface on 127.0.0.1 only (default port 4747,\n                           random free port when busy); prints the link that carries the session\n                           token (exit 0 ok, 1 startup failure, 2 usage)\n  skillgen init [--force]\n                           create the user config directory with a commented config.toml and a\n                           private credentials file; existing files are kept unless --force\n                           (exit 0 ok, 1 I/O failure or no config dir, 2 usage)\n  skillgen setup           guided wizard: explains why each tool and key is used, asks for the\n                           values with hidden input, validates and saves them, then offers to\n                           verify them (needs an interactive terminal; exit 0 ok, 1 runtime\n                           failure, 2 no interactive terminal or usage, 130 cancelled)\n  skillgen --version | -V  print the version and exit 0 (no config file is read)
   skillgen --help | -h     print this usage on stdout and exit 0 (also: skillgen help)
-  --json                   with create, update, suggest, lint, check or init (before or after its\n                           arguments): print exactly one JSON object (schema skillgen/1) on\n                           stdout, human text on stderr; exit codes do not change";
+  --json                   with create, stale, update, suggest, lint, check or init (before or after its\n                           arguments): print exactly one JSON object (schema skillgen/1) on\n                           stdout, human text on stderr; exit codes do not change";
 pub const TAVILY_NOTICE: &str =
     "Note: the Tavily live check runs one real search and spends 1 Tavily credit.";
 
@@ -28,6 +29,7 @@ pub enum Cmd {
     Check { live: bool },
     Lint { path: String },
     Create(CreateArgs),
+    Stale(StaleArgs),
     Update { path: String, yes: bool },
     Suggest { path: String },
     Init { force: bool },
@@ -63,6 +65,7 @@ pub fn parse_args(args: &[String]) -> Result<Cmd, &'static str> {
             path: path.to_string(),
         }),
         ["create", rest @ ..] => parse_create(rest).map(Cmd::Create).ok_or(USAGE),
+        ["stale", rest @ ..] => parse_stale(rest).map(Cmd::Stale).ok_or(USAGE),
         ["update", rest @ ..] => parse_update(rest)
             .map(|(path, yes)| Cmd::Update { path, yes })
             .ok_or(USAGE),
@@ -114,6 +117,7 @@ pub fn parse_invocation(args: &[String]) -> Result<(Cmd, bool), &'static str> {
             match parse_args(&rest)? {
                 // Neither has a JSON form: a usage error, so nothing is printed on stdout.
                 Cmd::Tui | Cmd::Version | Cmd::Help | Cmd::Setup | Cmd::Serve { .. } => Err(USAGE),
+                Cmd::Create(a) if a.guided => Err(USAGE),
                 cmd => Ok((cmd, true)),
             }
         }

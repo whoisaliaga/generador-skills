@@ -61,6 +61,9 @@ pub enum Key {
     Esc,
     Up,
     Down,
+    Tab,
+    BackTab,
+    Backspace,
     Other,
 }
 
@@ -68,13 +71,16 @@ pub enum Key {
 pub enum StartChoice {
     Create,
     Update,
+    /// The AI interviews the user first (`g`).
+    Guided,
     Quit,
 }
 
-/// Start screen: `c` create, `u` update, Esc or `q` quit.
+/// Start screen: `c` create, `g` guided create, `u` update, Esc or `q` quit.
 pub fn start_choice(key: Key) -> Option<StartChoice> {
     match key {
         Key::Char('c') => Some(StartChoice::Create),
+        Key::Char('g') => Some(StartChoice::Guided),
         Key::Char('u') => Some(StartChoice::Update),
         Key::Char('q') | Key::Esc => Some(StartChoice::Quit),
         _ => None,

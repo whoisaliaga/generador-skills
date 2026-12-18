@@ -1,12 +1,15 @@
 //! Non-interactive `skillgen create` and `skillgen update` (S12), so an agent can call the tool
 //! from bash. `main.rs` only wires the real LLM `ask`, registry sources and web search.
+use crate::guided::purpose_with_triggers;
 use crate::json;
+use crate::setup::{Input, Terminal};
 use crate::update::{item_row, topic_block, NOTHING_TO_UPDATE};
 use crate::{generate_skill, save_created, CreatePreview, FileConfig, Form, RELOAD_HINT};
 use crate::{LANGUAGE, LEVEL, NAME, PURPOSE, STACK};
 use skillgen_core::Skill;
 use skillgen_export::{load_skill, save_text, ExportError};
 use skillgen_research::WebSearch;
+use skillgen_update::guide::{self, Answer, Interview, Proposal};
 use skillgen_update::patch::DiffLine;
 use skillgen_update::{preview, UpdateItem, Verdict};
 use skillgen_update::{suggest_from_analysis, suggest_topics};
@@ -24,6 +27,10 @@ pub struct CreateArgs {
     pub out: Option<String>,
     pub overwrite: bool,
     pub dry_run: bool,
+    /// `--idea`: let the AI propose the whole skill from one rough idea.
+    pub idea: Option<String>,
+    /// `--guided`: interview the user in the terminal before proposing.
+    pub guided: bool,
 }
 
 /// Flags after `create`. `None` on an unknown flag, a positional argument, a repeated flag or a
@@ -33,11 +40,13 @@ pub fn parse_create(rest: &[&str]) -> Option<CreateArgs> {
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
         let slot = match *flag {
-            "--overwrite" | "--dry-run" => {
+            "--overwrite" | "--dry-run" | "--guided" => {
                 let b = if *flag == "--overwrite" {
                     &mut a.overwrite
-                } else {
+                } else if *flag == "--dry-run" {
                     &mut a.dry_run
+                } else {
+                    &mut a.guided
                 };
                 if *b {
                     return None;
@@ -51,12 +60,19 @@ pub fn parse_create(rest: &[&str]) -> Option<CreateArgs> {
             "--level" => &mut a.level,
             "--language" => &mut a.language,
             "--out" => &mut a.out,
+            "--idea" => &mut a.idea,
             _ => return None,
         };
         let value = it.next().filter(|v| !v.starts_with("--"))?;
         if slot.replace(value.to_string()).is_some() {
             return None;
         }
+    }
+    if a.idea.is_some() && (a.name.is_some() || a.purpose.is_some()) {
+        return None;
+    }
+    if a.guided && a.idea.is_none() {
+        return None;
     }
     Some(a)
 }
@@ -185,6 +201,9 @@ fn create_inner(
     err: &mut dyn Write,
     rec: &mut json::CreateJson,
 ) -> i32 {
+    if let Some(idea) = args.idea.clone() {
+        return create_from_idea(args, idea, file, env, ask, out, err, rec);
+    }
     let out_dir = args.out.clone().unwrap_or_else(|| file.out_dir(env));
     let mut form = Form::with_out_dir(&out_dir);
     for (i, v) in [
@@ -282,6 +301,196 @@ fn create_inner(
             1,
         ),
     }
+}
+
+fn proposal_json(p: &Proposal) -> json::ProposalJson {
+    json::ProposalJson {
+        name: p.name.clone(),
+        purpose: p.purpose.clone(),
+        stack: p.stack.clone(),
+        level: p.level.clone(),
+        language: p.language.clone(),
+        triggers: p.triggers.clone(),
+        notes: p.notes.clone(),
+    }
+}
+
+fn apply_overrides(mut p: Proposal, args: &CreateArgs) -> Proposal {
+    if let Some(v) = &args.stack {
+        p.stack = v.clone();
+    }
+    if let Some(v) = &args.level {
+        p.level = v.clone();
+    }
+    if let Some(v) = &args.language {
+        p.language = v.clone();
+    }
+    p
+}
+
+fn proposal_for(
+    idea: &str,
+    ask: &dyn Fn(&str, &str) -> Result<String, String>,
+) -> Result<Proposal, String> {
+    let interviewed = Interview {
+        summary: idea.trim().to_string(),
+        questions: Vec::new(),
+    };
+    guide::run_proposal(idea, &interviewed, &[], |system, user| ask(system, user))
+}
+
+fn plain_args_from_proposal(args: &CreateArgs, p: &Proposal) -> CreateArgs {
+    CreateArgs {
+        name: Some(p.name.clone()),
+        purpose: Some(purpose_with_triggers(p)),
+        stack: Some(p.stack.clone()),
+        level: Some(p.level.clone()),
+        language: Some(p.language.clone()),
+        out: args.out.clone(),
+        overwrite: args.overwrite,
+        dry_run: args.dry_run,
+        idea: None,
+        guided: false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_from_idea(
+    args: &CreateArgs,
+    idea: String,
+    file: &FileConfig,
+    env: &dyn Fn(&str) -> Option<String>,
+    ask: impl Fn(&str, &str) -> Result<String, String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    rec: &mut json::CreateJson,
+) -> i32 {
+    if idea.trim().is_empty() {
+        return fail(
+            err,
+            &mut rec.error,
+            "error: the idea must not be empty".into(),
+            2,
+        );
+    }
+    if args.guided {
+        let mut terminal = crate::setup::RealTerminal;
+        return create_guided_idea(&mut terminal, args, &idea, file, env, &ask, out, err, rec);
+    }
+    let proposal = match proposal_for(&idea, &ask) {
+        Ok(p) => apply_overrides(p, args),
+        Err(e) => {
+            return fail(
+                err,
+                &mut rec.error,
+                format!("error: cannot build the proposal: {e}"),
+                1,
+            )
+        }
+    };
+    rec.proposal = Some(proposal_json(&proposal));
+    let _ = writeln!(err, "{}", guide::guided_prefs_text(&proposal));
+    let plain = plain_args_from_proposal(args, &proposal);
+    create_inner(&plain, file, env, ask, out, err, rec)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_guided_idea(
+    term: &mut dyn Terminal,
+    args: &CreateArgs,
+    idea: &str,
+    file: &FileConfig,
+    env: &dyn Fn(&str) -> Option<String>,
+    ask: &dyn Fn(&str, &str) -> Result<String, String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    rec: &mut json::CreateJson,
+) -> i32 {
+    if !term.is_interactive() {
+        term.print_err(
+            "error: create --guided needs an interactive terminal (stdin and stdout must be a TTY)\n",
+        );
+        return 2;
+    }
+    let interview = match guide::run_interview(idea, |system, user| ask(system, user)) {
+        Ok(iv) => iv,
+        Err(e) => {
+            term.print_err(&format!("error: {e}\n"));
+            return 1;
+        }
+    };
+    term.print(&format!("{}\n\n", interview.summary));
+    let mut answers: Vec<Answer> = Vec::new();
+    for (i, question) in interview.questions.iter().enumerate() {
+        term.print(&format!(
+            "Question {}/{}\n{}\n",
+            i + 1,
+            interview.questions.len(),
+            question.question
+        ));
+        if !question.why.is_empty() {
+            term.print(&format!("why: {}\n", question.why));
+        }
+        for (n, suggestion) in question.suggestions.iter().enumerate() {
+            term.print(&format!("  {}. {}\n", n + 1, suggestion));
+        }
+        let input = match term.read_line("Your answer (number picks a suggestion, Enter skips): ") {
+            Ok(Input::Text(text)) => text,
+            Ok(Input::Cancel) => return 130,
+            Err(e) => {
+                term.print_err(&format!("error: {e}\n"));
+                return 1;
+            }
+        };
+        let trimmed = input.trim();
+        let text = match trimmed.parse::<usize>() {
+            Ok(n) if n >= 1 && n <= question.suggestions.len() => {
+                question.suggestions[n - 1].clone()
+            }
+            _ => trimmed.to_string(),
+        };
+        answers.push(Answer {
+            id: question.id.clone(),
+            text,
+        });
+    }
+    let proposal =
+        match guide::run_proposal(idea, &interview, &answers, |system, user| ask(system, user)) {
+            Ok(p) => apply_overrides(p, args),
+            Err(e) => {
+                term.print_err(&format!("error: {e}\n"));
+                return 1;
+            }
+        };
+    term.print(&format!("\n{}\n", guide::guided_prefs_text(&proposal)));
+    if !proposal.notes.trim().is_empty() {
+        term.print(&format!("Notes: {}\n", proposal.notes));
+    }
+    match term.read_line("Continue with this proposal? [Y/n] ") {
+        Ok(Input::Text(text)) => {
+            let answer = text.trim().to_ascii_lowercase();
+            if answer == "n" || answer == "no" {
+                term.print("Aborted; nothing written.\n");
+                return 130;
+            }
+        }
+        Ok(Input::Cancel) => return 130,
+        Err(e) => {
+            term.print_err(&format!("error: {e}\n"));
+            return 1;
+        }
+    }
+    rec.proposal = Some(proposal_json(&proposal));
+    let plain = plain_args_from_proposal(args, &proposal);
+    create_inner(
+        &plain,
+        file,
+        env,
+        |system, user| ask(system, user),
+        out,
+        err,
+        rec,
+    )
 }
 
 /// `skillgen update <path> [--yes]`: `run` is the update pipeline with real or fake deps.
@@ -521,6 +730,7 @@ mod tests {
                 out: Some("/o".into()),
                 overwrite: true,
                 dry_run: true,
+                ..Default::default()
             }
         );
         assert_eq!(parse_create(&[]), Some(CreateArgs::default()));
@@ -1205,7 +1415,9 @@ mod tests {
     use crate::json::test_support::{keys_of, one_object, sorted};
     use serde_json::Value;
 
-    const CREATE_KEYS: &[&str] = &["ok", "path", "written", "dry_run", "lint", "error"];
+    const CREATE_KEYS: &[&str] = &[
+        "ok", "path", "written", "dry_run", "lint", "error", "proposal",
+    ];
     const UPDATE_KEYS: &[&str] = &["ok", "path", "written", "items", "diff", "error"];
     const ITEM_KEYS: &[&str] = &[
         "subject",
@@ -1593,5 +1805,317 @@ mod tests {
         let (code, out, _, _) = run_suggest_json(&d.path().join("missing"), Some(&web()), TOPICS);
         assert_eq!(code, 2);
         assert_eq!(one_object(&out, "suggest", SUGGEST_KEYS)["ok"], false);
+    }
+
+    // ---- AI-guided creation (S18) ----
+
+    const INTERVIEW_JSON: &str = r#"{"summary":"A skill for building CLIs","questions":[
+        {"id":"audience","question":"Who is it for?","why":"the level differs","suggestions":["juniors","senior devs"]},
+        {"id":"stack","question":"Which stack?","why":"the snippets differ","suggestions":["Rust","Python"]}
+    ]}"#;
+    const PROPOSAL_JSON: &str = r#"{"name":"Cli Builder","purpose":"Builds CLIs with clap","stack":"Rust 1.82, clap 4","level":"advanced","language":"English","triggers":["create a cli","add args"],"notes":"check the version"}"#;
+
+    fn guided_ask() -> impl Fn(&str, &str) -> Result<String, String> {
+        |system: &str, _: &str| {
+            if system.contains("propose the whole skill") {
+                Ok(PROPOSAL_JSON.to_string())
+            } else if system.contains("reusable AI skill") {
+                Ok(INTERVIEW_JSON.to_string())
+            } else {
+                Ok(reply())
+            }
+        }
+    }
+
+    struct FakeTerm {
+        interactive: bool,
+        lines: std::cell::RefCell<std::collections::VecDeque<Result<Input, String>>>,
+        log: std::cell::RefCell<String>,
+    }
+
+    impl FakeTerm {
+        fn new(interactive: bool, lines: &[Input]) -> Self {
+            Self {
+                interactive,
+                lines: std::cell::RefCell::new(lines.iter().cloned().map(Ok).collect()),
+                log: std::cell::RefCell::new(String::new()),
+            }
+        }
+
+        fn log(&self) -> String {
+            self.log.borrow().clone()
+        }
+    }
+
+    impl Terminal for FakeTerm {
+        fn print(&mut self, text: &str) {
+            self.log.borrow_mut().push_str(text);
+        }
+
+        fn print_err(&mut self, text: &str) {
+            self.log.borrow_mut().push_str(text);
+        }
+
+        fn read_line(&mut self, prompt: &str) -> std::io::Result<Input> {
+            self.log.borrow_mut().push_str(prompt);
+            match self.lines.borrow_mut().pop_front() {
+                Some(Ok(input)) => Ok(input),
+                Some(Err(e)) => Err(std::io::Error::other(e)),
+                None => Ok(Input::Cancel),
+            }
+        }
+
+        fn read_hidden(&mut self, prompt: &str) -> std::io::Result<Input> {
+            self.read_line(prompt)
+        }
+
+        fn is_interactive(&self) -> bool {
+            self.interactive
+        }
+    }
+
+    #[test]
+    fn parse_create_reads_idea_and_rejects_conflicts_and_bare_guided() {
+        let a = parse_create(&["--idea", "a cli", "--guided", "--stack", "Rust"]).unwrap();
+        assert_eq!(a.idea.as_deref(), Some("a cli"));
+        assert!(a.guided);
+        assert_eq!(a.stack.as_deref(), Some("Rust"));
+        for bad in [
+            &["--idea", "x", "--name", "n"][..],
+            &["--idea", "x", "--purpose", "p"],
+            &["--guided"],
+            &["--idea", "x", "--guided", "--guided"],
+            &["--idea"],
+        ] {
+            assert_eq!(parse_create(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn create_idea_prints_the_proposal_and_runs_the_normal_create_flow() {
+        let d = tempfile::tempdir().unwrap();
+        let args = CreateArgs {
+            idea: Some("a skill for rust CLIs".into()),
+            out: Some(d.path().display().to_string()),
+            stack: Some("Rust".into()),
+            ..Default::default()
+        };
+        let calls = Cell::new(0);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = create(
+            &args,
+            &FileConfig::default(),
+            &no_env,
+            |system, user| {
+                calls.set(calls.get() + 1);
+                guided_ask()(system, user)
+            },
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+        assert_eq!(calls.get(), 2, "one proposal call and one create call");
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains("Name: cli-builder"), "{err}");
+        assert!(err.contains("Triggers: create a cli, add args"), "{err}");
+        assert!(err.contains("Stack: Rust"), "override applied: {err}");
+        let path = d.path().join("cli-builder/SKILL.md");
+        assert!(path.exists());
+        let written = std::fs::read_to_string(path).unwrap();
+        assert!(
+            written.contains("Trigger phrases: create a cli; add args")
+                || written.contains("cli-builder")
+        );
+    }
+
+    #[test]
+    fn create_idea_refuses_an_existing_skill_after_the_proposal_without_a_create_call() {
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("cli-builder/SKILL.md");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, "old").unwrap();
+        let args = CreateArgs {
+            idea: Some("a skill for rust CLIs".into()),
+            out: Some(d.path().display().to_string()),
+            ..Default::default()
+        };
+        let calls = Cell::new(0);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = create(
+            &args,
+            &FileConfig::default(),
+            &no_env,
+            |system, user| {
+                calls.set(calls.get() + 1);
+                guided_ask()(system, user)
+            },
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 1);
+        assert_eq!(calls.get(), 1, "only the proposal call happened");
+        let err = String::from_utf8(err).unwrap();
+        assert!(
+            err.contains("already exists") && err.contains("--overwrite"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
+    }
+
+    #[test]
+    fn create_idea_json_adds_the_proposal_key() {
+        let d = tempfile::tempdir().unwrap();
+        let args = CreateArgs {
+            idea: Some("a skill for rust CLIs".into()),
+            out: Some(d.path().display().to_string()),
+            ..Default::default()
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = create_json(
+            &args,
+            &FileConfig::default(),
+            &no_env,
+            guided_ask(),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+        let v = one_object(&String::from_utf8(out).unwrap(), "create", CREATE_KEYS);
+        assert_eq!(v["proposal"]["name"], "cli-builder");
+        assert_eq!(v["proposal"]["notes"], "check the version");
+        assert_eq!(v["proposal"]["triggers"][0], "create a cli");
+        // Without --idea the key is present and null.
+        let d2 = tempfile::tempdir().unwrap();
+        let (mut out, mut sink) = (Vec::<u8>::new(), Vec::<u8>::new());
+        create_json(
+            &cargs("demo", d2.path()),
+            &FileConfig::default(),
+            &no_env,
+            |_, _| Ok(reply()),
+            &mut out,
+            &mut sink,
+        );
+        let v = one_object(&String::from_utf8(out).unwrap(), "create", CREATE_KEYS);
+        assert_eq!(v["proposal"], Value::Null);
+    }
+
+    #[test]
+    fn create_guided_interviews_then_writes_or_aborts_with_130() {
+        let d = tempfile::tempdir().unwrap();
+        let args = CreateArgs {
+            idea: Some("a skill for rust CLIs".into()),
+            guided: true,
+            out: Some(d.path().display().to_string()),
+            ..Default::default()
+        };
+        let mut term = FakeTerm::new(
+            true,
+            &[
+                Input::Text("2".into()),
+                Input::Text("".into()),
+                Input::Text("y".into()),
+            ],
+        );
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut rec = json::CreateJson::default();
+        let code = create_guided_idea(
+            &mut term,
+            &args,
+            "a skill for rust CLIs",
+            &FileConfig::default(),
+            &no_env,
+            &guided_ask(),
+            &mut out,
+            &mut err,
+            &mut rec,
+        );
+        assert_eq!(code, 0, "{}", term.log());
+        let log = term.log();
+        assert!(log.contains("Who is it for?"), "{log}");
+        assert!(log.contains("why: the level differs"), "{log}");
+        assert!(
+            log.contains("1. juniors") && log.contains("2. senior devs"),
+            "{log}"
+        );
+        assert!(log.contains("Continue with this proposal? [Y/n]"), "{log}");
+        assert!(d.path().join("cli-builder/SKILL.md").exists());
+
+        let d2 = tempfile::tempdir().unwrap();
+        let mut args2 = args.clone();
+        args2.out = Some(d2.path().display().to_string());
+        let mut term = FakeTerm::new(
+            true,
+            &[
+                Input::Text("1".into()),
+                Input::Text("".into()),
+                Input::Text("n".into()),
+            ],
+        );
+        let code = create_guided_idea(
+            &mut term,
+            &args2,
+            "a skill for rust CLIs",
+            &FileConfig::default(),
+            &no_env,
+            &guided_ask(),
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut json::CreateJson::default(),
+        );
+        assert_eq!(code, 130);
+        assert_eq!(
+            std::fs::read_dir(d2.path()).unwrap().count(),
+            0,
+            "nothing written"
+        );
+    }
+
+    #[test]
+    fn create_guided_needs_a_terminal_and_cancel_exits_130() {
+        let d = tempfile::tempdir().unwrap();
+        let args = CreateArgs {
+            idea: Some("a skill for rust CLIs".into()),
+            guided: true,
+            out: Some(d.path().display().to_string()),
+            ..Default::default()
+        };
+        let calls = Cell::new(0);
+        let mut term = FakeTerm::new(false, &[]);
+        let code = create_guided_idea(
+            &mut term,
+            &args,
+            "a skill for rust CLIs",
+            &FileConfig::default(),
+            &no_env,
+            &|s: &str, u: &str| {
+                calls.set(calls.get() + 1);
+                guided_ask()(s, u)
+            },
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut json::CreateJson::default(),
+        );
+        assert_eq!(code, 2);
+        assert_eq!(calls.get(), 0, "no model call without a terminal");
+        assert!(
+            term.log().contains("interactive terminal"),
+            "{}",
+            term.log()
+        );
+
+        let mut term = FakeTerm::new(true, &[Input::Cancel]);
+        let code = create_guided_idea(
+            &mut term,
+            &args,
+            "a skill for rust CLIs",
+            &FileConfig::default(),
+            &no_env,
+            &guided_ask(),
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut json::CreateJson::default(),
+        );
+        assert_eq!(code, 130);
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
     }
 }

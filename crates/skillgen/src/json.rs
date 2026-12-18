@@ -93,6 +93,18 @@ pub fn lint_summary(f: &[LintFinding], text: &str) -> LintSummary {
     }
 }
 
+/// The AI proposal of `create --idea` (`null` on the JSON object when `--idea` was not used).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ProposalJson {
+    pub name: String,
+    pub purpose: String,
+    pub stack: String,
+    pub level: String,
+    pub language: String,
+    pub triggers: Vec<String>,
+    pub notes: String,
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct CreateJson {
     pub ok: bool,
@@ -102,6 +114,8 @@ pub struct CreateJson {
     /// `null` when no skill was generated (refused before or during the LLM call).
     pub lint: Option<LintSummary>,
     pub error: Option<String>,
+    /// `null` unless `--idea` was used.
+    pub proposal: Option<ProposalJson>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

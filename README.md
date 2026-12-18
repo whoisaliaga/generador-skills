@@ -44,7 +44,7 @@ Check it worked: `skillgen --version`.
 skillgen setup             # 1. the guided wizard: explains each tool, asks for the keys with
                            #    hidden input, saves them privately and offers to test them
 skillgen check --live      # 2. confirms every key is accepted (never prints a key)
-skillgen                   # 3. the interactive UI: c = create, u = update
+skillgen                   # 3. the interactive UI: c = create, g = guided create, u = update
 skillgen serve             # 4. the same features in a local web app (127.0.0.1 only)
 ```
 
@@ -64,8 +64,11 @@ session to pick up a new one.
 
 | Command | What it does |
 | --- | --- |
-| `skillgen` | interactive UI (create, update, review diffs, topics) |
+| `skillgen` | interactive UI (create, guided create, update, review diffs, topics) |
 | `skillgen create --name N --purpose "..."` | generate a skill without the UI (`--dry-run` prints it) |
+| `skillgen create --idea "..."` | let the AI propose the whole skill from a rough idea (`--guided` interviews you first) |
+| `skillgen create --idea "..." --guided` | interactive AI interview, then review and confirm the proposal |
+| `skillgen stale [--notify]` | check installed skills for outdated versions using the cached verdicts |
 | `skillgen update <path> [--yes]` | check a skill against the market; shows the diff, writes only with `--yes` |
 | `skillgen suggest <path>` | topics the skill is missing, each with a source (never edits the skill) |
 | `skillgen lint <path>` | validate a skill against the Pi loader and the Gentle style guide |
@@ -76,6 +79,18 @@ session to pick up a new one.
 | `--json` | with the commands above: one machine-readable object on stdout |
 
 Every command's flags, exit codes and JSON fields are in the [reference](docs/reference.md).
+
+## Stay up to date
+
+`skillgen stale` re-checks your installed skills without spending tokens on every run: claims are
+cached per skill and only re-extracted when the skill body changes, and registry lookups are
+throttled to once a day (`--interval-hours` / `--force` control that). It prints one line per
+skill plus a summary, exits 3 with `--fail-on-outdated` when something is outdated, and
+`--notify` sends a desktop notice (no shell, errors only noted). `skillgen stale --schedule-help`
+prints ready-to-paste cron, systemd and launchd snippets that run it daily without installing
+anything. The TUI start screen also shows a one-line banner from the cache (no network, no
+model): a warning naming outdated skills, or a dim tip to run `skillgen stale` before any skill
+has been checked.
 
 ## Using it from an agent
 

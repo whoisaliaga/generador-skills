@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 
 pub mod check;
 pub mod cli;
+pub mod guided;
 pub mod json;
 pub mod lint_cmd;
 pub mod setup;
+pub mod stale_cmd;
 pub mod update;
 pub mod userconfig;
 pub mod web;
@@ -160,7 +162,7 @@ pub fn load_env_file(path: &std::path::Path) -> Result<(), String> {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Field {
     pub label: &'static str,
     pub value: String,
@@ -176,7 +178,7 @@ pub struct Prefs {
     pub out_dir: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Form {
     pub fields: Vec<Field>,
     pub focus: usize,
