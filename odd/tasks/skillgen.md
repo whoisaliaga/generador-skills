@@ -54,8 +54,8 @@ Update mode and market research follow after the MVP.
 
 - T15 S20: provider abstraction: HTTP (LLM API, OpenCode Go with `x-opencode-session`), `claude -p` and `codex exec` CLI backends, `provider` in config, check/doctor support — worker — commit: 20e8df7
 - T16 S17: `skillgen setup` interactive wizard with hidden input and explanations — worker — commit: 36c4000
-- T17 S18: AI-guided creation (interview, proposal, review) in TUI and CLI — worker — commit: pending
-- T18 S19: staleness: claim cache, `skillgen stale`, TUI banner, optional notification — worker — commit: pending
+- T17 S18: AI-guided creation (interview, proposal, review) in TUI and CLI — worker — commit: 31de510
+- T18 S19: staleness: claim cache, `skillgen stale`, TUI banner, optional notification — worker — commit: 31de510
 
 - T19 S21: API contract and security model (docs/web-api.md) — inline — commit: 0b533e1
 - T20 S21: React + Vite + TypeScript frontend in web/ against the contract, with a mock server and tests — worker — commit: 3dc3292
