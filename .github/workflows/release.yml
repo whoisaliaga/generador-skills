@@ -21,9 +21,9 @@ jobs:
         include:
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-musl, musl: true }
           - { os: ubuntu-22.04, target: aarch64-unknown-linux-gnu, cross: true, nosmoke: true }
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          # Intel build is cross-compiled on the arm64 runner, so it cannot be executed here.
-          - { os: macos-latest, target: x86_64-apple-darwin, nosmoke: true }
+          # macos-latest (macOS 26) runners are heavily queued; the macos-15 images are acquired at once.
+          - { os: macos-15, target: aarch64-apple-darwin }
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, windows: true }
     steps:
       - uses: actions/checkout@v4
