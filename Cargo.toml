@@ -4,7 +4,7 @@ members = ["crates/*"]
 
 [workspace.package]
 edition = "2021"
-version = "0.1.0"
+version = "0.2.0"
 # `Option::is_none_or` (used by the linter) is stable since 1.82.
 rust-version = "1.82"
 license = "Apache-2.0"

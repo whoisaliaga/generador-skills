@@ -2,17 +2,23 @@
 
 [![ci](https://github.com/whoisaliaga/generador-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/whoisaliaga/generador-skills/actions/workflows/ci.yml)
 
-Create and update Pi agent skills from your terminal, checked
-against the current state of the market.
+Create and update Pi agent skills from your terminal or a local web page, checked against the
+current state of the market.
 
-- **Create** a skill from a few preferences. It comes out in the Gentle Pi skill style (one-line
-  `Trigger:` description, `license`, `metadata`, six standard sections) and is linted before it is saved.
+- **Create with the AI.** Describe the idea in your own words; the AI interviews you, proposes the
+  name, trigger phrases and content, and you adjust and save. It comes out in the Gentle Pi skill
+  style (one-line `Trigger:` description, `license`, `metadata`, six sections) and is linted first.
 - **Update** an existing skill. skillgen extracts the version claims it makes ("use clap 3"), checks
-  them against crates.io, npm, PyPI, GitHub Releases and endoflife.date, falls back to web search for what
-  those cannot confirm, and shows you a diff. Every correction carries a source URL; nothing is
+  them against crates.io, npm, PyPI, GitHub Releases and endoflife.date, falls back to web search for
+  what those cannot confirm, and shows you a diff. Every correction carries a source URL; nothing is
   written until you confirm.
+- **Stay up to date.** `skillgen stale` tells you which skills may need updating (with a desktop
+  notification if you want), without calling the AI again for unchanged skills.
 - **Suggest** topics the market covers and your skill does not, each backed by a search result.
-- Works as a **terminal UI** for people and as **plain commands with `--json`** for agents.
+- **Your choice of AI:** an LLM API gateway, OpenCode Go, any OpenAI-compatible endpoint, or your own
+  installed Claude Code or Codex with your own login.
+- Use it in the **terminal UI**, the **web interface** (`skillgen serve`, local to your machine), or
+  as **plain commands with `--json`** for agents.
 
 ## Install
 
@@ -21,6 +27,9 @@ against the current state of the market.
 ```bash
 curl -fsSL https://raw.githubusercontent.com/whoisaliaga/generador-skills/main/install.sh | sh
 ```
+
+Then `skillgen setup` guides you through the keys (hidden input, with an explanation of why each
+tool is used).
 
 It installs `skillgen` into `~/.local/bin` (set `SKILLGEN_INSTALL_DIR` to change it). To read the
 script first: `curl -fsSL <url> -o install.sh && less install.sh && sh install.sh`.
