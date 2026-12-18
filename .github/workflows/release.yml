@@ -21,8 +21,9 @@ jobs:
         include:
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-musl, musl: true }
           - { os: ubuntu-22.04, target: aarch64-unknown-linux-gnu, cross: true, nosmoke: true }
-          # macos-latest (macOS 26) runners are heavily queued; the macos-15 images are acquired at once.
-          - { os: macos-15, target: aarch64-apple-darwin }
+          # macos-15 (arm64) runners were repeatedly not acquired while macos-15-intel always answers,
+          # so both macOS targets are built there; the arm64 one is cross-compiled and not executed.
+          - { os: macos-15-intel, target: aarch64-apple-darwin, nosmoke: true }
           - { os: macos-15-intel, target: x86_64-apple-darwin }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, windows: true }
     steps:
