@@ -24,28 +24,37 @@ pub const SECRETS: [SecretInfo; 4] = [
     SecretInfo {
         name: "LLM_API_KEY",
         label: "AI key",
-        purpose: "Lets skillgen ask an AI to write and revise skills.",
-        get_it: "From your AI gateway's dashboard (llmapi.ai or your own gateway).",
+        purpose: "skillgen sends the text of a skill to that AI when it writes or revises one; the key stays only in your private credentials file",
+        get_it: "Sign in at llmapi.ai, open the API keys page and copy your key (it looks like sk-...).",
     },
     SecretInfo {
         name: "OPENCODE_API_KEY",
         label: "OpenCode Go key",
         purpose: "Lets skillgen ask OpenCode Go when that provider is selected.",
-        get_it: "From your OpenCode Go account; the key starts with oc_sk_.",
+        get_it: "In your OpenCode Go account, create a personal API key (it starts with oc_sk_...).",
     },
     SecretInfo {
         name: "TAVILY_API_KEY",
         label: "Tavily key",
         purpose: "Searches the web in update mode and for the market topics a skill is missing.",
-        get_it: "From your Tavily account dashboard.",
+        get_it: "tavily.com → dashboard → API keys, it starts with tvly-...",
     },
     SecretInfo {
         name: "GITHUB_TOKEN",
         label: "GitHub token",
         purpose: "Only raises the GitHub API rate limit when release versions are checked.",
-        get_it: "From GitHub: Settings > Developer settings > Personal access tokens.",
+        get_it: "GitHub → Settings → Developer settings → Personal access tokens (classic), no scopes needed",
     },
 ];
+
+/// Concrete "where to get it" text for a secret, aware of the active provider.
+pub fn get_it_for(name: &str, provider: Option<Provider>) -> &'static str {
+    if name == "LLM_API_KEY" && provider == Some(Provider::OpenAiCompatible) {
+        "Use the API key your own OpenAI-compatible server expects."
+    } else {
+        info(name).map(|i| i.get_it).unwrap_or("")
+    }
+}
 
 /// One AI provider with the plain-language explanation shared by the web UI and the wizard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +66,7 @@ pub struct ProviderInfo {
     pub explain: &'static str,
 }
 
-pub const PROVIDERS: [ProviderInfo; 5] = [
+pub const PROVIDERS: [ProviderInfo; 3] = [
     ProviderInfo {
         name: "llmapi",
         label: "LLM API gateway",
@@ -79,31 +88,16 @@ pub const PROVIDERS: [ProviderInfo; 5] = [
         needs_key: Some("OPENCODE_API_KEY"),
         explain: "OpenCode Go's own endpoint; needs an oc_sk_ key from that account.",
     },
-    ProviderInfo {
-        name: "claude-cli",
-        label: "Claude subscription (Claude Code)",
-        kind: "cli",
-        needs_key: None,
-        explain: "Runs your own installed Claude Code with your own login. skillgen never reads or stores your credentials.",
-    },
-    ProviderInfo {
-        name: "codex-cli",
-        label: "ChatGPT subscription (Codex CLI)",
-        kind: "cli",
-        needs_key: None,
-        explain: "Runs your own installed Codex CLI with your own login. skillgen never reads or stores your credentials.",
-    },
 ];
 
 pub fn info(name: &str) -> Option<&'static SecretInfo> {
     SECRETS.iter().find(|s| s.name == name)
 }
 
-/// Required only for the provider that uses it; the CLI providers need no key.
+/// Required only for the key the active provider uses.
 pub fn is_required(name: &str, provider: Option<Provider>) -> bool {
     match provider {
         Some(Provider::OpenCodeGo) => name == "OPENCODE_API_KEY",
-        Some(p) if p.is_cli() => false,
         _ => name == "LLM_API_KEY",
     }
 }
@@ -177,7 +171,7 @@ pub fn statuses(env: &crate::check::Env, provider: Option<Provider>) -> Vec<Secr
                 length: key.len,
                 problems,
                 purpose: info.purpose,
-                get_it: info.get_it,
+                get_it: get_it_for(info.name, provider),
             }
         })
         .collect()

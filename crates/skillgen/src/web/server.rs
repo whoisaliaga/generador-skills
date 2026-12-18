@@ -208,8 +208,7 @@ pub fn serve(port: u16, no_open: bool) -> i32 {
     };
     let token = token::generate();
     let file_state = Arc::new(Mutex::new(file));
-    let mut env: EnvView = crate::web::process_env(shell, dotenv);
-    env.path_env = std::env::var("PATH").ok();
+    let env: EnvView = crate::web::process_env(shell, dotenv);
     let state = Arc::new(crate::web::AppState {
         token: token.clone(),
         port,

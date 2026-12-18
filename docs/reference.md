@@ -303,30 +303,36 @@ skillgen setup needs an interactive terminal; use `skillgen init` and edit the c
 
 `setup --json` is a usage error (exit `2`): an interactive wizard has no JSON form.
 
-Every step prints a short heading, then a plain explanation of why that tool is used, then the
-prompt. Enter accepts the default, and Ctrl-C or Esc cancels. A cancellation exits `130` and
-writes nothing from the current step; the steps already saved stay saved. Exit codes: `0` done
-(verified or declined), `1` a runtime failure or a required value abandoned after three attempts,
-`2` no interactive terminal or a usage error, `130` cancelled.
+Every step is separated by a rule and prints a `skillgen setup` header line with a colored badge
+(`step 2 of 6`), the step title in bold cyan, the explanation in the default color, "where to get
+it" in dim, prompts in green bold, ok lines in green with a check mark, warnings in yellow and
+errors in red. Rules use the terminal width clamped to 40..100 columns (80 fallback). With
+`NO_COLOR` set, or when stdout is not a terminal, the same text is printed without ANSI codes.
+Enter accepts the default, and Ctrl-C or Esc cancels. A cancellation exits `130` and writes
+nothing from the current step; the steps already saved stay saved. Exit codes: `0` done (verified
+or declined), `1` a runtime failure or a required value abandoned after three attempts, `2` no
+interactive terminal or a usage error, `130` cancelled.
 
 1. **Welcome.** What skillgen needs, that nothing leaves the machine except the requests to the
    services you pick, and where the files go: the config directory and its `credentials` file are
    printed, and created with the same atomic private writers `skillgen init` uses (mode `0700` for
    the directory, `0600` for the files). Existing files are kept.
-2. **Which AI should answer.** A numbered menu built from the same provider list the web interface
-   uses, each with its explanation; the default is the provider you already configured. Type a
-   number or the provider name. For `claude-cli`/`codex-cli` it prints the vendor notice, checks
-   that the program is on `PATH` (and, if you agree, runs `claude auth status` / `codex login
-   status`) and needs no key at all; a missing binary shows where to install it and lets you pick
-   another provider. `openai-compatible` also asks for the base URL (must start with `http://` or
-   `https://`); `opencode-go` notes that its key looks like `oc_sk_...`.
-3. **The AI key.** Shows the key's purpose and where to get it (the same text as `GET
-   /api/status`), then asks for the value with **hidden input**: no character, no asterisk, no
-   length is written to the screen. The value is validated with the same rules as the web API (not
-   empty, at most 512 characters, no whitespace, no quotes, no line break); a rejected value is
-   never repeated, only the rule is explained, and you get three attempts. A key that is already
-   set is shown only as `already set (N characters, from <origin>)` with a keep/replace question.
-   A saved key goes through `set_credential` (atomic, mode `0600`, other lines preserved).
+2. **Which AI should answer.** A numbered menu built from the same three API providers the web
+   interface uses (`llmapi`, `openai-compatible`, `opencode-go`), each with its explanation; the
+   default is the provider you already configured. Type a number or the provider name. A removed
+   subscription name such as `claude-cli` or `codex-cli` is rejected with the list of valid names.
+   `openai-compatible` also asks for the base URL (must start with `http://` or `https://`).
+3. **The AI key.** The heading names the chosen provider, e.g. `The API key for the AI you picked
+   (LLM API gateway)`. Shows what skillgen does with the key and a concrete "Where to get it" (the
+   same text as `GET /api/status`), then asks for the value with **hidden input** under the prompt
+   `Key (hidden): ` after the guidance `Paste with Ctrl+Shift+V or right-click in most terminals;
+   Ctrl+V also works here. Nothing you type is shown.` No character, no asterisk and no length is
+   written to the screen. The value is validated with the same rules as the web API (not empty, at
+   most 512 characters, no whitespace, no quotes, no line break); a rejected value is never
+   repeated, only the rule is explained, and you get three attempts. An empty required value says
+   `No key entered. Paste the key and press Enter (Esc cancels).` A key that is already set is
+   shown only as `already set (N characters, from <origin>)` with a keep/replace question. A saved
+   key goes through `set_credential` (atomic, mode `0600`, other lines preserved).
 4. **Optional tools.** Tavily (web search: verifies the claims the registries cannot, powers
    `skillgen suggest`, has a free tier and each search spends one credit) and a GitHub token
    (optional, only raises the GitHub API rate limit from 60 to 5000 requests per hour, needs no
@@ -338,15 +344,21 @@ writes nothing from the current step; the steps already saved stay saved. Exit c
 6. **Verify.** Asks `Test the connections now? [Y/n]` (default yes). When a Tavily key is set it
    warns first that the Tavily test spends one credit. It then runs the same checks as `skillgen
    check --live` and prints `service: OK` or the detail for each one; a key is never printed.
-   Finally it summarises which files and key names were saved and says to run `skillgen`.
+   Finally it summarises which files and key names were saved, says to run `skillgen`, and prints
+   `Prefer a window? `skillgen serve` opens the same setup in your browser.`
 
 Hidden input is read in raw mode with `ratatui::crossterm`: Backspace edits, Enter submits,
-Ctrl-C/Esc cancels, a bracketed paste (or Ctrl-V) of a key works and its line breaks are dropped,
-and raw mode is always restored by a guard, including on an early return or a panic.
+Ctrl-C/Esc cancels, Ctrl-U clears the buffer, and other Ctrl+letter combinations are ignored rather
+than inserted. A bracketed paste of a key works and its line breaks are dropped. Ctrl-V reads the
+system clipboard directly (without a shell, trying `wl-paste`, `xclip` and `xsel` on Linux,
+`pbpaste` on macOS, and `powershell -NoProfile -Command Get-Clipboard` on Windows), strips line
+breaks and surrounding whitespace, and appends it; if no clipboard tool works it prints a short
+hint and keeps waiting, never inserting a literal `v`. Nothing typed or pasted is echoed when echo
+is off. Raw mode is always restored by a guard, including on an early return or a panic.
 
 ## Choosing the AI
 
-`skillgen` can ask five different providers. Select one with `SKILLGEN_PROVIDER` (shell, `./.env`
+`skillgen` can ask three API providers. Select one with `SKILLGEN_PROVIDER` (shell, `./.env`
 or `<config dir>/credentials`) or with the `provider` key in `skillgen.toml`/`config.toml`; the
 environment wins, then the settings file, then the default.
 
@@ -355,57 +367,26 @@ environment wins, then the settings file, then the default.
 | `llmapi` (default) | HTTP, OpenAI-compatible | `LLM_API_KEY` | `https://api.llmapi.ai` |
 | `openai-compatible` | HTTP, OpenAI-compatible | `LLM_API_KEY` + a base URL | none: `base_url`/`LLM_API_BASE_URL` is required |
 | `opencode-go` | HTTP, OpenAI-compatible | `OPENCODE_API_KEY` (`oc_sk_...`) | `https://opencode.ai/inference/go/openai` |
-| `claude-cli` | your own `claude` binary | Claude Code installed and logged in | none |
-| `codex-cli` | your own `codex` binary | the OpenAI Codex CLI installed and logged in | none |
 
-```bash
-# Use your Claude subscription without an API key:
-SKILLGEN_PROVIDER=claude-cli skillgen create --name my-skill --purpose "..."
-# or persistently, in <config dir>/config.toml:
-# provider = "claude-cli"
-```
+Subscription CLI providers (`claude-cli`, `codex-cli`) were removed in 0.2.1: skillgen only links
+through API keys now. A config that still names one fails with `unknown provider "claude-cli";
+valid providers: llmapi, openai-compatible, opencode-go`.
 
-The HTTP providers send `POST {base_url}/v1/chat/completions` with
-`Authorization: Bearer $KEY`. `opencode-go` also sends one opaque `x-opencode-session` header per
-process. Model default: `gpt-4o` for the HTTP providers only; the CLI providers pass no model
-unless you set `LLM_API_MODEL`/`model`, and then use it.
-
-**Why the CLI routes exist.** Anthropic does not allow third-party applications to route requests
-through a Claude plan's credentials or to store them, but it does allow the end user to run their
-own installed, unmodified `claude` binary with their own login. So `claude-cli` runs
-`claude -p --tools "" --output-format json --strict-mcp-config --disable-slash-commands
---system-prompt-file <private temp file>`: the user prompt goes on stdin, the system prompt goes
-through a 0600 temporary file, both are removed afterwards, and the child runs in a fresh empty
-temporary directory. `skillgen` never reads, copies or forwards the login: no auth variable is set,
-stripped or read, and no credential file is touched.
-
-OpenAI's sanctioned third-party route for ChatGPT plans (Sign in with ChatGPT) is not available to
-a Rust CLI, so `codex-cli` runs `codex exec --sandbox read-only --ignore-user-config
---skip-git-repo-check --ephemeral -C <temp dir> -` with your own login. It is opt-in, and
-`skillgen check` always prints this notice while it is active:
-
-> codex-cli uses your own ChatGPT login through the codex CLI. OpenAI's terms restrict how ChatGPT
-> plans may be used by third-party tools; you are responsible for using it within them.
-
-`claude-cli` prints: "claude-cli runs your own installed Claude Code with your own login; skillgen
-never reads or stores your credentials."
+Every provider sends `POST {base_url}/v1/chat/completions` with `Authorization: Bearer $KEY`.
+`opencode-go` also sends one opaque `x-opencode-session` header per process. Model default:
+`gpt-4o`, overridable with `LLM_API_MODEL`/`model`.
 
 **What `check` reports.** The active provider with its source (`env SKILLGEN_PROVIDER (shell)`,
-the settings file, or `default`), whether it needs a key, and for the CLI providers whether the
-binary is on `PATH`. With `--live` it also runs `claude auth status` / `codex login status` (exit 0
-= logged in) and, for `opencode-go`, `GET {base}/v1/models` with the key and session header (404 =
-reachable, key not verified; 401/403 = key rejected). A missing binary, a CLI that is not logged in
-and an unknown provider name are `PROBLEM`s (exit 1). `--json` adds
-`settings.provider: {name, source, requires_key, binary_found, logged_in}`; `logged_in` is `null`
-unless `--live` ran. No secret value is ever printed.
+the settings file, or `default`) and whether it needs a key. With `--live` it also checks, for
+`opencode-go`, `GET {base}/v1/models` with the key and session header (404 = reachable, key not
+verified; 401/403 = key rejected). An unknown provider name (including the removed subscription
+names) and `openai-compatible` without a base URL are `PROBLEM`s (exit 1). `--json` adds
+`settings.provider: {name, source, requires_key}`. No secret value is ever printed.
 
-**Troubleshooting.** `LLM_API_KEY is not set` → set the key for the active HTTP provider.
+**Troubleshooting.** `LLM_API_KEY is not set` → set the key for the active provider.
 `OPENCODE_API_KEY is not set` → `opencode-go` needs its own key. `LLM_API_BASE_URL is not set; the
 openai-compatible provider needs a base URL` → set `base_url` in the settings file or
-`LLM_API_BASE_URL`. `` `claude` was not found on PATH `` → install Claude Code from
-https://code.claude.com; `` `codex` was not found on PATH `` → install the OpenAI Codex CLI. `not
-logged in` → run `claude auth login` or `codex login`. `unknown provider "x"` lists the valid
-names.
+`LLM_API_BASE_URL`. `unknown provider "x"` lists the valid names.
 
 ## Check your setup: `skillgen check`
 

@@ -30,26 +30,27 @@ const DEV_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173'];
 const SECRETS = {
   LLM_API_KEY: {
     label: 'AI key',
-    purpose: 'Lets skillgen ask an AI to write and revise skills.',
-    get_it: 'From your AI gateway dashboard (for example https://api.llmapi.ai).',
+    purpose:
+      'skillgen sends the text of a skill to that AI when it writes or revises one; the key stays only in your private credentials file',
+    get_it: 'Sign in at llmapi.ai, open the API keys page and copy your key (it looks like sk-...).',
     required: true,
   },
   OPENCODE_API_KEY: {
-    label: 'OpenCode key',
-    purpose: 'Lets the opencode-go provider answer with your own OpenCode Go subscription.',
-    get_it: 'From your OpenCode Go account page.',
+    label: 'OpenCode Go key',
+    purpose: 'Lets skillgen ask OpenCode Go when that provider is selected.',
+    get_it: 'In your OpenCode Go account, create a personal API key (it starts with oc_sk_...).',
     required: false,
   },
   TAVILY_API_KEY: {
     label: 'Tavily key',
-    purpose: 'Lets skillgen search the web for market topics and to cite sources.',
-    get_it: 'From your Tavily dashboard after signing up (the free plan includes credits).',
+    purpose: 'Searches the web in update mode and for the market topics a skill is missing.',
+    get_it: 'tavily.com → dashboard → API keys, it starts with tvly-...',
     required: false,
   },
   GITHUB_TOKEN: {
     label: 'GitHub token',
-    purpose: 'Raises the GitHub API limit when checking release versions.',
-    get_it: 'From GitHub: Settings, Developer settings, Personal access tokens.',
+    purpose: 'Only raises the GitHub API rate limit when release versions are checked.',
+    get_it: 'GitHub → Settings → Developer settings → Personal access tokens (classic), no scopes needed',
     required: false,
   },
 };
@@ -61,34 +62,20 @@ const PROVIDERS = [
     kind: 'http',
     needs_key: 'LLM_API_KEY',
     explain: 'An OpenAI-compatible gateway; you pay per use with an API key.',
-    notice: null,
+  },
+  {
+    name: 'openai-compatible',
+    label: 'Your own OpenAI-compatible endpoint',
+    kind: 'http',
+    needs_key: 'LLM_API_KEY',
+    explain: 'Any OpenAI-compatible server you point skillgen at with base_url.',
   },
   {
     name: 'opencode-go',
-    label: 'OpenCode Go (OpenAI-compatible)',
+    label: 'OpenCode Go',
     kind: 'http',
     needs_key: 'OPENCODE_API_KEY',
-    explain: 'Your OpenCode Go subscription over its OpenAI-compatible endpoint.',
-    notice: null,
-  },
-  {
-    name: 'claude-cli',
-    label: 'Claude subscription (Claude Code)',
-    kind: 'cli',
-    needs_key: null,
-    explain:
-      'Runs your own installed Claude Code with your own login. skillgen never reads or stores your credentials.',
-    notice:
-      'claude-cli runs your own installed Claude Code with your own login; skillgen never reads or stores your credentials.',
-  },
-  {
-    name: 'codex-cli',
-    label: 'ChatGPT subscription (Codex CLI)',
-    kind: 'cli',
-    needs_key: null,
-    explain: 'Runs your own installed codex CLI with your own ChatGPT login.',
-    notice:
-      "codex-cli uses your own ChatGPT login through the codex CLI. OpenAI's terms restrict how ChatGPT plans may be used by third-party tools; you are responsible for using it within them.",
+    explain: "OpenCode Go's own endpoint; needs an oc_sk_ key from that account.",
   },
 ];
 
@@ -293,9 +280,6 @@ function activeProvider() {
     name: meta.name,
     source: state.provider.source,
     requires_key: meta.kind === 'http',
-    binary_found: meta.kind === 'cli' ? true : null,
-    logged_in: meta.kind === 'cli' ? true : null,
-    notice: meta.notice,
   };
 }
 
@@ -323,8 +307,6 @@ function statusPayload() {
   };
 }
 
-// `providers[]` has no `notice` field in the contract; the notice hangs off the
-// active provider instead. Keep the payload exact.
 function providersPayload() {
   return PROVIDERS.map((provider) => ({
     name: provider.name,

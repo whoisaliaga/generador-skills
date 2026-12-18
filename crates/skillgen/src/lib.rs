@@ -68,8 +68,8 @@ pub struct FileConfig {
     pub license: Option<String>,
     /// Frontmatter `metadata.author` of created skills (default `skillgen`).
     pub author: Option<String>,
-    /// Which AI answers: `llmapi` (default), `openai-compatible`, `opencode-go`, `claude-cli`
-    /// or `codex-cli`. Never a secret; the key still comes from the environment.
+    /// Which AI answers: `llmapi` (default), `openai-compatible` or `opencode-go`. Never a
+    /// secret; the key still comes from the environment.
     pub provider: Option<String>,
 }
 

@@ -97,7 +97,7 @@ pub fn status(app: &AppState) -> Result<Value, ApiError> {
         dotenv: &dotenv,
         all: &all,
     };
-    let provider = check::provider_status(&file, &env, "config.toml", app.env.path_env.as_deref());
+    let provider = check::provider_status(&file, &env, "config.toml");
     let active = provider.known.unwrap_or(Provider::LlmApi);
     let keys = secrets::statuses(&env, provider.known);
     let problem_list = permission_problems(app);
@@ -116,9 +116,6 @@ pub fn status(app: &AppState) -> Result<Value, ApiError> {
             "name": provider.name,
             "source": source_kind(&provider.source),
             "requires_key": provider.requires_key,
-            "binary_found": provider.binary_found,
-            "logged_in": provider.logged_in,
-            "notice": Value::Null,
         },
         "providers": PROVIDERS.iter().map(provider_json).collect::<Vec<_>>(),
         "secrets": keys,
@@ -219,9 +216,6 @@ pub fn put_settings(app: &AppState, body: SettingsBody) -> Result<Value, ApiErro
         "name": provider.name(),
         "source": "toml",
         "requires_key": provider.requires_key(),
-        "binary_found": Value::Null,
-        "logged_in": Value::Null,
-        "notice": Value::Null,
     });
     Ok(settings)
 }

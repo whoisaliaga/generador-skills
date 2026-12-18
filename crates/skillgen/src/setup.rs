@@ -4,22 +4,18 @@
 //! atomic private writers of [`crate::userconfig`] and offers to verify them with the live checks
 //! of [`crate::check`].
 //!
-//! Every side effect is injected: the [`Terminal`], the environment, `PATH`, the vendor command
-//! runner and the live checks. The whole flow therefore runs in tests without a terminal, without
-//! a network call and without a vendor CLI. A secret value lives only in one local `String` for
+//! Every side effect is injected: the [`Terminal`], the environment and the live checks. The whole
+//! flow therefore runs in tests without a terminal and without a network call. A secret value
+//! lives only in one local `String` for
 //! the few lines that validate and save it: it is never printed, never echoed, and never part of a
 //! summary, an error message or a panic text.
 use crate::check;
 use ratatui::crossterm;
-use skillgen_llm::{CommandRunner, Provider};
+use skillgen_llm::Provider;
 use std::io::Write as _;
 
 /// Printed (on stderr) when stdin or stdout is not a terminal; nothing is read or written.
 pub const NON_INTERACTIVE: &str = "skillgen setup needs an interactive terminal; use `skillgen init` and edit the credentials file, or export the variables";
-/// Vendor notices of the CLI providers. [`check::render`] prints the same text, and a test keeps
-/// the two in step, so the wizard never paraphrases a terms notice.
-pub const CLAUDE_NOTICE: &str = "claude-cli runs your own installed Claude Code with your own login; skillgen never reads or stores your credentials.";
-pub const CODEX_NOTICE: &str = "codex-cli uses your own ChatGPT login through the codex CLI. OpenAI's terms restrict how ChatGPT plans may be used by third-party tools; you are responsible for using it within them.";
 /// Attempts at one value before the wizard stops.
 pub const MAX_TRIES: u32 = 3;
 
@@ -41,6 +37,91 @@ impl std::fmt::Debug for Input {
     }
 }
 
+/// Presentation info: whether to use colors and the width of the rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Decor {
+    pub color: bool,
+    pub width: usize,
+}
+
+impl Decor {
+    /// Plain fallback: no ANSI codes, 80 columns.
+    pub fn plain() -> Self {
+        Self {
+            color: false,
+            width: 80,
+        }
+    }
+
+    /// Detect the real terminal: colors only on a TTY without `NO_COLOR` (or TERM=dumb), width
+    /// from crossterm clamped to 40..100 with an 80-column fallback.
+    pub fn detect() -> Self {
+        use std::io::IsTerminal;
+        let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+        let dumb = std::env::var("TERM").map(|t| t == "dumb").unwrap_or(false);
+        let color = std::io::stdout().is_terminal() && !no_color && !dumb;
+        let width = crossterm::terminal::size()
+            .map(|(w, _)| (w as usize).clamp(40, 100))
+            .unwrap_or(80);
+        Self { color, width }
+    }
+
+    fn paint(&self, text: &str, style: &str) -> String {
+        if self.color {
+            format!("\x1b[{style}m{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
+    }
+
+    pub fn heading(&self, text: &str) -> String {
+        self.paint(text, "1;36")
+    }
+
+    pub fn prompt(&self, text: &str) -> String {
+        self.paint(text, "1;32")
+    }
+
+    pub fn green(&self, text: &str) -> String {
+        self.paint(text, "32")
+    }
+
+    pub fn yellow(&self, text: &str) -> String {
+        self.paint(text, "33")
+    }
+
+    pub fn red(&self, text: &str) -> String {
+        self.paint(text, "31")
+    }
+
+    pub fn dim(&self, text: &str) -> String {
+        self.paint(text, "2")
+    }
+
+    pub fn rule(&self) -> String {
+        self.dim(&"─".repeat(self.width))
+    }
+
+    fn badge(&self, step: &str) -> String {
+        if self.color {
+            self.paint(&format!(" {step} "), "1;30;46")
+        } else {
+            format!("[{step}]")
+        }
+    }
+
+    /// Header line for one step: rule, `skillgen setup` with the step badge, step title, rule.
+    pub fn step_header(&self, step: &str, title: &str) -> String {
+        let rule = self.rule();
+        format!(
+            "{rule}\n {}  {}\n {}\n{rule}",
+            self.heading("skillgen setup"),
+            self.badge(step),
+            self.heading(title)
+        )
+    }
+}
+
 /// The terminal the wizard talks to: the real one in production, a scripted fake in tests.
 pub trait Terminal {
     /// Normal wizard output.
@@ -53,18 +134,18 @@ pub trait Terminal {
     fn read_hidden(&mut self, prompt: &str) -> std::io::Result<Input>;
     /// True only when stdin AND stdout are terminals.
     fn is_interactive(&self) -> bool;
+    /// Colors and width. Tests keep the plain default.
+    fn decor(&self) -> Decor {
+        Decor::plain()
+    }
 }
 
-/// Everything the wizard needs from the machine, injectable so tests never touch the network, the
-/// real process environment or a vendor CLI.
+/// Everything the wizard needs from the machine, injectable so tests never touch the network or
+/// the real process environment.
 pub struct Machine<'a> {
     /// Sets a variable in the process environment after a credential was saved, so the live checks
     /// in the same run see it.
     pub set_env: &'a dyn Fn(&str, &str),
-    /// `PATH` used to look for the vendor binaries of the CLI providers.
-    pub path_env: Option<String>,
-    /// Vendor login probe.
-    pub runner: &'a dyn CommandRunner,
     /// Runs the same service checks as `skillgen check --live` and returns one result per service.
     pub live: &'a dyn Fn() -> Vec<check::LiveResult>,
 }
@@ -95,6 +176,10 @@ impl Terminal for RealTerminal {
         use std::io::IsTerminal;
         std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
     }
+
+    fn decor(&self) -> Decor {
+        Decor::detect()
+    }
 }
 
 fn write_stdout(text: &str) -> std::io::Result<()> {
@@ -123,10 +208,218 @@ impl Drop for RawGuard {
     }
 }
 
+/// Reads the system clipboard. Injectable so tests never touch a real clipboard.
+pub trait Clipboard {
+    fn read(&self) -> Option<String>;
+}
+
+/// The real clipboard, read by spawning a clipboard tool directly (never through a shell).
+pub struct SystemClipboard;
+
+impl Clipboard for SystemClipboard {
+    fn read(&self) -> Option<String> {
+        for (program, args) in clipboard_commands() {
+            if let Some(text) = run_clipboard_command(program, &args) {
+                return Some(text);
+            }
+        }
+        None
+    }
+}
+
+fn clipboard_commands() -> Vec<(&'static str, Vec<&'static str>)> {
+    #[cfg(target_os = "macos")]
+    {
+        vec![("pbpaste", vec![])]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        vec![(
+            "powershell",
+            vec!["-NoProfile", "-Command", "Get-Clipboard"],
+        )]
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        vec![
+            ("wl-paste", vec!["--no-newline"]),
+            ("xclip", vec!["-selection", "clipboard", "-o"]),
+            ("xsel", vec!["--clipboard", "--output"]),
+        ]
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        Vec::new()
+    }
+}
+
+/// Spawns one clipboard tool without a shell, waits briefly and returns its stdout on exit 0.
+fn run_clipboard_command(program: &str, args: &[&str]) -> Option<String> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let room = 64 * 1024usize.saturating_sub(buf.len());
+                    if room > 0 {
+                        buf.extend_from_slice(&chunk[..n.min(room)]);
+                    }
+                }
+            }
+        }
+        buf
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let bytes = reader.join().unwrap_or_default();
+    if status?.success() {
+        String::from_utf8(bytes).ok()
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyAction {
+    Continue,
+    Submit,
+    Cancel,
+}
+
+struct KeyOutcome {
+    action: KeyAction,
+    output: String,
+}
+
+/// Applies one key press to `buf`, returning what to write to the screen (nothing when `echo` is
+/// false, except for the clipboard hint and the newline on submit/cancel).
+fn handle_key(
+    buf: &mut String,
+    code: crossterm::event::KeyCode,
+    modifiers: crossterm::event::KeyModifiers,
+    echo: bool,
+    clipboard: &dyn Clipboard,
+) -> KeyOutcome {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    match code {
+        KeyCode::Enter => KeyOutcome {
+            action: KeyAction::Submit,
+            output: "\r\n".to_string(),
+        },
+        KeyCode::Esc => KeyOutcome {
+            action: KeyAction::Cancel,
+            output: "\r\n".to_string(),
+        },
+        KeyCode::Char(c) if modifiers.contains(KeyModifiers::CONTROL) => match c.to_ascii_lowercase()
+        {
+            'c' => KeyOutcome {
+                action: KeyAction::Cancel,
+                output: "\r\n".to_string(),
+            },
+            'v' => match clipboard.read() {
+                Some(raw) => {
+                    let cleaned: String = raw.chars().filter(|c| !matches!(c, '\r' | '\n')).collect();
+                    let cleaned = cleaned.trim();
+                    if !cleaned.is_empty() {
+                        buf.push_str(cleaned);
+                    }
+                    KeyOutcome {
+                        action: KeyAction::Continue,
+                        output: if echo && !cleaned.is_empty() {
+                            cleaned.to_string()
+                        } else {
+                            String::new()
+                        },
+                    }
+                }
+                None => KeyOutcome {
+                    action: KeyAction::Continue,
+                    output: "\r\ncannot read the clipboard here; use Ctrl+Shift+V or right-click to paste\r\n"
+                        .to_string(),
+                },
+            },
+            'u' => {
+                let count = buf.chars().count();
+                buf.clear();
+                KeyOutcome {
+                    action: KeyAction::Continue,
+                    output: if echo {
+                        "\u{8} \u{8}".repeat(count)
+                    } else {
+                        String::new()
+                    },
+                }
+            }
+            // Other Ctrl+<letter> combinations are ignored, never inserted as text.
+            _ => KeyOutcome {
+                action: KeyAction::Continue,
+                output: String::new(),
+            },
+        },
+        KeyCode::Backspace => {
+            let popped = buf.pop().is_some();
+            KeyOutcome {
+                action: KeyAction::Continue,
+                output: if popped && echo {
+                    "\u{8} \u{8}".to_string()
+                } else {
+                    String::new()
+                },
+            }
+        }
+        KeyCode::Char(c) => {
+            buf.push(c);
+            KeyOutcome {
+                action: KeyAction::Continue,
+                output: if echo { c.to_string() } else { String::new() },
+            }
+        }
+        _ => KeyOutcome {
+            action: KeyAction::Continue,
+            output: String::new(),
+        },
+    }
+}
+
 /// One line from the keyboard. With `echo` the typed characters are shown (an ordinary question);
 /// without it nothing is written at all, so a pasted secret has no fingerprint on screen: no
 /// characters, no asterisks, no length.
 fn read_with(prompt: &str, echo: bool) -> std::io::Result<Input> {
+    read_with_clipboard(prompt, echo, &SystemClipboard)
+}
+
+fn read_with_clipboard(
+    prompt: &str,
+    echo: bool,
+    clipboard: &dyn Clipboard,
+) -> std::io::Result<Input> {
     write_stdout(prompt)?;
     if !(uses_tty()) {
         // Not a terminal (only reachable through an injected environment): read a plain line.
@@ -151,35 +444,14 @@ fn read_with(prompt: &str, echo: bool) -> std::io::Result<Input> {
             crossterm::event::Event::Key(key)
                 if key.kind != crossterm::event::KeyEventKind::Release =>
             {
-                match key.code {
-                    crossterm::event::KeyCode::Enter => {
-                        write_stdout("\r\n")?;
-                        return Ok(Input::Text(buf));
-                    }
-                    crossterm::event::KeyCode::Esc => {
-                        write_stdout("\r\n")?;
-                        return Ok(Input::Cancel);
-                    }
-                    crossterm::event::KeyCode::Char('c')
-                        if key
-                            .modifiers
-                            .contains(crossterm::event::KeyModifiers::CONTROL) =>
-                    {
-                        write_stdout("\r\n")?;
-                        return Ok(Input::Cancel);
-                    }
-                    crossterm::event::KeyCode::Backspace => {
-                        if buf.pop().is_some() && echo {
-                            write_stdout("\u{8} \u{8}")?;
-                        }
-                    }
-                    crossterm::event::KeyCode::Char(c) => {
-                        if echo {
-                            write_stdout(&c.to_string())?;
-                        }
-                        buf.push(c);
-                    }
-                    _ => {}
+                let outcome = handle_key(&mut buf, key.code, key.modifiers, echo, clipboard);
+                if !outcome.output.is_empty() {
+                    write_stdout(&outcome.output)?;
+                }
+                match outcome.action {
+                    KeyAction::Continue => {}
+                    KeyAction::Submit => return Ok(Input::Text(buf)),
+                    KeyAction::Cancel => return Ok(Input::Cancel),
                 }
             }
             _ => {}
@@ -244,11 +516,32 @@ impl Wizard<'_> {
         let provider = self.choose_provider()?;
         self.ask_ai_key(provider)?;
         self.optional_tools()?;
-        self.model_and_folder(provider)?;
+        self.model_and_folder()?;
         self.save_config(provider)?;
         self.verify()?;
         self.summary(provider);
         Ok(())
+    }
+
+    fn decor(&self) -> Decor {
+        self.term.decor()
+    }
+
+    fn header(&mut self, step: &str, title: &str) {
+        let d = self.decor();
+        self.term
+            .print(&format!("\n{}\n\n", d.step_header(step, title)));
+    }
+
+    fn error(&mut self, message: &str) {
+        let d = self.decor();
+        self.term
+            .print_err(&format!("{} {}\n", d.red("error:"), d.red(message)));
+    }
+
+    fn warning(&mut self, message: &str) {
+        let d = self.decor();
+        self.term.print(&format!("{}\n", d.yellow(message)));
     }
 
     // ---- step 1: welcome ----
@@ -256,7 +549,7 @@ impl Wizard<'_> {
     fn welcome(&mut self) -> Result<(), i32> {
         let creds = crate::userconfig::credentials_path(&self.dir);
         let config = crate::userconfig::config_path(&self.dir);
-        self.term.print("skillgen setup\n\n");
+        self.header("step 1 of 6", "Welcome");
         self.term.print(
             "skillgen asks an AI to write Pi skills for you and to check them against the current\n\
              market. Everything it needs stays on this machine: your keys live in one private file\n\
@@ -278,20 +571,23 @@ impl Wizard<'_> {
         // The same atomic, private writers `skillgen init` uses; existing files are kept.
         match crate::userconfig::init(&self.dir, false) {
             Ok(outcome) => {
+                let d = self.decor();
                 for path in &outcome.created {
-                    self.term.print(&format!("Created {}\n", path.display()));
+                    let line = format!("✓ Created {}", path.display());
+                    self.term.print(&format!("{}\n", d.green(&line)));
                 }
                 for path in &outcome.kept {
-                    self.term
-                        .print(&format!("Kept {} (left unchanged)\n", path.display()));
+                    let line = format!("✓ Kept {} (left unchanged)", path.display());
+                    self.term.print(&format!("{}\n", d.green(&line)));
                 }
                 for warning in &outcome.warnings {
-                    self.term.print_err(&format!("warning: {warning}\n"));
+                    let line = format!("warning: {warning}");
+                    self.term.print_err(&format!("{}\n", d.yellow(&line)));
                 }
                 Ok(())
             }
             Err(e) => {
-                self.term.print_err(&format!("error: {e}\n"));
+                self.error(&e.to_string());
                 Err(1)
             }
         }
@@ -301,32 +597,25 @@ impl Wizard<'_> {
 
     fn choose_provider(&mut self) -> Result<Provider, i32> {
         let current = self.current_provider();
-        loop {
-            self.print_provider_menu(current);
-            let provider = self.read_provider_choice(current)?;
-            if !provider.is_cli() {
-                if provider == Provider::OpenAiCompatible {
-                    self.base_url = Some(self.ask_base_url()?);
-                }
-                return Ok(provider);
-            }
-            if self.cli_provider_ready(provider)? {
-                return Ok(provider);
-            }
+        self.print_provider_menu(current);
+        let provider = self.read_provider_choice(current)?;
+        if provider == Provider::OpenAiCompatible {
+            self.base_url = Some(self.ask_base_url()?);
         }
+        Ok(provider)
     }
 
     fn print_provider_menu(&mut self, current: Provider) {
-        self.term
-            .print("\nStep 2 of 6 - which AI should answer?\n\n");
+        self.header("step 2 of 6", "Which AI should answer?");
         self.term.print(
             "Each option is a way to reach an AI. Pick the one that matches what you already use.\n\n",
         );
+        let d = self.decor();
         for (i, info) in crate::web::secrets::PROVIDERS.iter().enumerate() {
             self.term.print(&format!(
                 "  {}. {} ({})\n     {}\n",
                 i + 1,
-                info.label,
+                d.heading(info.label),
                 info.name,
                 info.explain
             ));
@@ -354,67 +643,19 @@ impl Wizard<'_> {
             }
             tries += 1;
             if tries >= MAX_TRIES {
-                self.term.print_err("error: no valid provider chosen\n");
+                self.error("no valid provider chosen");
                 return Err(1);
             }
+            let d = self.decor();
             self.term.print(&format!(
-                "That is not one of the options; type a number 1-{} or a name such as {}. \
-                 Names: {}.\n",
-                crate::web::secrets::PROVIDERS.len(),
-                current.name(),
-                skillgen_llm::PROVIDER_NAMES.join(", ")
+                "{}\n",
+                d.yellow(&format!(
+                    "That is not one of the options; type a number 1-{} or a name such as {}. Names: {}.",
+                    crate::web::secrets::PROVIDERS.len(),
+                    current.name(),
+                    skillgen_llm::PROVIDER_NAMES.join(", ")
+                ))
             ));
-        }
-    }
-
-    /// The CLI providers need no key, only their own program and login. Returns `true` when the
-    /// provider can be used; `false` means the user should pick again.
-    fn cli_provider_ready(&mut self, provider: Provider) -> Result<bool, i32> {
-        let program = provider.program().unwrap_or_default();
-        self.term.print(&format!("\n{}\n", cli_notice(provider)));
-        match self.machine.path_env.as_deref() {
-            None => {
-                self.term.print(
-                    "PATH is not available, so the program was not checked; skillgen will run it with your own login.\n",
-                );
-            }
-            Some(path) => {
-                if skillgen_llm::find_on_path(program, Some(path)).is_none() {
-                    self.term.print(&format!(
-                        "\n`{program}` was not found on PATH; {}.\n\
-                         Install it and run `skillgen setup` again, or pick another option.\n",
-                        provider.install_hint().unwrap_or("install it")
-                    ));
-                    return Ok(false);
-                }
-                self.term.print(&format!(
-                    "\n`{program}` is installed. skillgen runs your own program with your own login and never reads or stores your credentials.\n"
-                ));
-            }
-        }
-        let answer = self.ask_line(&format!("Test the {program} login now? [Y/n] "))?;
-        if !is_no(&answer) {
-            self.probe_login(provider);
-        }
-        Ok(true)
-    }
-
-    fn probe_login(&mut self, provider: Provider) {
-        let program = provider.program().unwrap_or_default();
-        let fix = match provider {
-            Provider::CodexCli => "codex login",
-            _ => "claude auth login",
-        };
-        match skillgen_llm::login_check(provider, self.machine.runner) {
-            Ok(true) => self
-                .term
-                .print(&format!("`{program}` reports a logged-in session.\n")),
-            Ok(false) => self.term.print(&format!(
-                "`{program}` is not logged in; fix: run `{fix}`.\n"
-            )),
-            Err(e) => self
-                .term
-                .print(&format!("could not run the login probe: {e}\n")),
         }
     }
 
@@ -432,13 +673,13 @@ impl Wizard<'_> {
             }
             tries += 1;
             if tries >= MAX_TRIES {
-                self.term.print_err(
-                    "error: no valid base URL; openai-compatible needs one that starts with http:// or https://\n",
+                self.error(
+                    "no valid base URL; openai-compatible needs one that starts with http:// or https://",
                 );
                 return Err(1);
             }
-            self.term.print(
-                "The base URL must start with http:// or https:// and have a host; try again.\n",
+            self.warning(
+                "The base URL must start with http:// or https:// and have a host; try again.",
             );
         }
     }
@@ -476,15 +717,22 @@ impl Wizard<'_> {
         let Some(info) = crate::web::secrets::info(name) else {
             return Ok(());
         };
-        self.term.print(&format!(
-            "\nStep 3 of 6 - {}\n\n{}\n",
-            info.label, info.purpose
-        ));
-        self.term
-            .print(&format!("Where to get it: {}\n", info.get_it));
-        if provider == Provider::OpenCodeGo {
-            self.term.print("The key looks like `oc_sk_...`.\n");
-        }
+        let provider_label = crate::web::secrets::PROVIDERS
+            .iter()
+            .find(|p| p.name == provider.name())
+            .map(|p| p.label)
+            .unwrap_or(provider.name());
+        self.header(
+            "step 3 of 6",
+            &format!("The API key for the AI you picked ({provider_label})"),
+        );
+        self.term.print(&format!("{}\n", info.purpose));
+        let d = self.decor();
+        let where_line = format!(
+            "Where to get it: {}",
+            crate::web::secrets::get_it_for(name, Some(provider))
+        );
+        self.term.print(&format!("{}\n", d.dim(&where_line)));
         if let Some(existing) = self.existing(name) {
             let unit = if existing.chars().count() == 1 {
                 "character"
@@ -510,10 +758,9 @@ impl Wizard<'_> {
     // ---- step 4: the optional tools ----
 
     fn optional_tools(&mut self) -> Result<(), i32> {
-        self.term.print(
-            "\nStep 4 of 6 - optional tools\n\n\
-             Both are optional: at the key prompt press Enter alone to skip one.\n",
-        );
+        self.header("step 4 of 6", "Optional tools");
+        self.term
+            .print("Both are optional: at the key prompt press Enter alone to skip one.\n");
         for (name, extra) in [
             (
                 "TAVILY_API_KEY",
@@ -527,9 +774,12 @@ impl Wizard<'_> {
             let Some(info) = crate::web::secrets::info(name) else {
                 continue;
             };
+            let d = self.decor();
             self.term.print(&format!(
-                "\n{} - what it is for\n{}\nWhere to get it: {}\n{extra}",
-                info.label, info.purpose, info.get_it
+                "\n{} - what it is for\n{}\n{}\n{extra}",
+                d.heading(info.label),
+                info.purpose,
+                d.dim(&format!("Where to get it: {}", info.get_it))
             ));
             if let Some(existing) = self.existing(name) {
                 self.term.print(&format!(
@@ -551,20 +801,21 @@ impl Wizard<'_> {
     /// Asks for one secret with hidden input, validates it and saves it privately. A required
     /// value is retried `MAX_TRIES` times and then ends the wizard; an optional one is skipped.
     fn prompt_and_save(&mut self, name: &'static str, optional: bool) -> Result<bool, i32> {
+        self.term.print(
+            "Paste with Ctrl+Shift+V or right-click in most terminals; Ctrl+V also works here. Nothing you type is shown.\n",
+        );
+        if optional {
+            self.term.print("Press Enter alone to skip.\n");
+        }
         let mut tries = 0;
         loop {
-            let prompt = if optional {
-                "Paste it, then press Enter (Enter alone skips; nothing is shown): "
-            } else {
-                "Paste it, then press Enter (nothing is shown): "
-            };
-            let raw = self.ask_hidden(prompt)?;
+            let raw = self.ask_hidden("Key (hidden): ")?;
             if raw.trim().is_empty() {
                 if optional {
                     self.term.print("Skipped.\n");
                     return Ok(false);
                 }
-                self.term.print("No value entered.\n");
+                self.warning("No key entered. Paste the key and press Enter (Esc cancels).");
             } else {
                 // The same validation the web API uses; on failure only the rule is explained.
                 match crate::web::secrets::validate_value(&raw) {
@@ -572,19 +823,19 @@ impl Wizard<'_> {
                         let path = crate::userconfig::credentials_path(&self.dir);
                         if let Err(e) = crate::userconfig::set_credential(&path, name, Some(&value))
                         {
-                            self.term.print_err(&format!("\nerror: {e}\n"));
+                            self.error(&e.to_string());
                             return Err(1);
                         }
                         (self.machine.set_env)(name, &value);
-                        self.term.print(&format!(
-                            "Saved {name} to {} (mode 600, private).\n",
-                            path.display()
-                        ));
+                        let d = self.decor();
+                        let line =
+                            format!("✓ Saved {name} to {} (mode 600, private).", path.display());
+                        self.term.print(&format!("{}\n", d.green(&line)));
                         self.saved_keys.push(name);
                         return Ok(true);
                     }
-                    Err(e) => self.term.print(&format!(
-                        "That value cannot be used: {}. Nothing was saved.\n",
+                    Err(e) => self.warning(&format!(
+                        "That value cannot be used: {}. Nothing was saved.",
                         e.message
                     )),
                 }
@@ -596,35 +847,37 @@ impl Wizard<'_> {
                         .print(&format!("Skipped {name} after {MAX_TRIES} attempts.\n"));
                     return Ok(false);
                 }
-                self.term.print(&format!(
-                    "Gave up after {MAX_TRIES} attempts; {name} was not saved.\n"
+                self.error(&format!(
+                    "Gave up after {MAX_TRIES} attempts; {name} was not saved."
                 ));
                 return Err(1);
             }
+            let d = self.decor();
             self.term.print(&format!(
-                "Try again (attempt {} of {MAX_TRIES}).\n",
-                tries + 1
+                "{}\n",
+                d.dim(&format!(
+                    "Try again (attempt {} of {MAX_TRIES}).",
+                    tries + 1
+                ))
             ));
         }
     }
 
     // ---- step 5: model and skills folder ----
 
-    fn model_and_folder(&mut self, provider: Provider) -> Result<(), i32> {
-        self.term.print("\nStep 5 of 6 - model and skills folder\n");
+    fn model_and_folder(&mut self) -> Result<(), i32> {
+        self.header("step 5 of 6", "Model and skills folder");
         let file = self.file_settings();
-        if provider.is_http() {
-            let default_model = self
-                .existing("LLM_API_MODEL")
-                .or_else(|| file.model.clone())
-                .unwrap_or_else(|| skillgen_llm::DEFAULT_MODEL.to_string());
-            self.term.print(&format!(
-                "\nModel: the model name skillgen asks the gateway for (default: {default_model}).\n"
-            ));
-            let answer = self.ask_line(&format!("Model (Enter keeps {default_model}): "))?;
-            if !answer.trim().is_empty() {
-                self.model = Some(answer.trim().to_string());
-            }
+        let default_model = self
+            .existing("LLM_API_MODEL")
+            .or_else(|| file.model.clone())
+            .unwrap_or_else(|| skillgen_llm::DEFAULT_MODEL.to_string());
+        self.term.print(&format!(
+            "\nModel: the model name skillgen asks the gateway for (default: {default_model}).\n"
+        ));
+        let answer = self.ask_line(&format!("Model (Enter keeps {default_model}): "))?;
+        if !answer.trim().is_empty() {
+            self.model = Some(answer.trim().to_string());
         }
         let (default_out, _) = crate::default_out_dir(|k| (self.env.all)(k));
         self.term.print(&format!(
@@ -653,27 +906,31 @@ impl Wizard<'_> {
         let text = merge_config(&existing, &pairs);
         // Never write a settings file skillgen itself cannot read.
         if let Err(e) = crate::FileConfig::parse(&text) {
-            self.term.print_err(&format!("error: {e}\n"));
+            self.error(&e);
             return Err(1);
         }
         if let Err(e) = crate::userconfig::write_config_atomic(&path, &text) {
-            self.term.print_err(&format!("\nerror: {e}\n"));
+            self.error(&e);
             return Err(1);
         }
-        self.term.print(&format!(
-            "Saved {} (mode 600; every other setting was kept).\n",
+        let d = self.decor();
+        let line = format!(
+            "✓ Saved {} (mode 600; every other setting was kept).",
             path.display()
-        ));
+        );
+        self.term.print(&format!("{}\n", d.green(&line)));
         Ok(())
     }
 
     // ---- step 6: verify ----
 
     fn verify(&mut self) -> Result<(), i32> {
-        self.term.print("\nStep 6 of 6 - verify\n");
+        self.header("step 6 of 6", "Verify");
         if self.key_is_set("TAVILY_API_KEY") {
             // The one check that spends something is announced before it runs.
-            self.term.print(&format!("{}\n", check::TAVILY_NOTICE));
+            let d = self.decor();
+            self.term
+                .print(&format!("{}\n", d.yellow(check::TAVILY_NOTICE)));
         }
         let answer = self.ask_line("Test the connections now? [Y/n] ")?;
         if is_no(&answer) {
@@ -683,11 +940,19 @@ impl Wizard<'_> {
         }
         let results = (self.machine.live)();
         for result in &results {
-            self.term.print(&format!(
-                "  {}: {}\n",
+            let d = self.decor();
+            let line = format!(
+                "  {}: {}",
                 result.service,
                 check::live_detail(result.outcome)
-            ));
+            );
+            if result.outcome == check::Live::Ok {
+                self.term
+                    .print(&format!("{}\n", d.green(&format!("✓{line}"))));
+            } else {
+                self.term
+                    .print(&format!("{}\n", d.yellow(&format!("!{line}"))));
+            }
         }
         Ok(())
     }
@@ -695,7 +960,9 @@ impl Wizard<'_> {
     fn summary(&mut self, provider: Provider) {
         let config = crate::userconfig::config_path(&self.dir);
         let creds = crate::userconfig::credentials_path(&self.dir);
-        self.term.print("\nDone. Saved:\n");
+        let d = self.decor();
+        self.term
+            .print(&format!("\n{}\n", d.heading("Done. Saved:")));
         self.term.print(&format!(
             "  settings:    {} (provider = {})\n",
             config.display(),
@@ -713,6 +980,8 @@ impl Wizard<'_> {
         }
         self.term
             .print("\nNext step: run `skillgen` to start creating a skill.\n");
+        self.term
+            .print("\nPrefer a window? `skillgen serve` opens the same setup in your browser.\n");
     }
 
     // ---- plumbing ----
@@ -731,7 +1000,8 @@ impl Wizard<'_> {
     }
 
     fn ask_line(&mut self, prompt: &str) -> Result<String, i32> {
-        match self.term.read_line(prompt) {
+        let prompt = self.decor().prompt(prompt);
+        match self.term.read_line(&prompt) {
             Ok(Input::Text(text)) => Ok(text),
             Ok(Input::Cancel) => Err(self.cancelled()),
             Err(e) => Err(self.read_error(&e)),
@@ -739,7 +1009,8 @@ impl Wizard<'_> {
     }
 
     fn ask_hidden(&mut self, prompt: &str) -> Result<String, i32> {
-        match self.term.read_hidden(prompt) {
+        let prompt = self.decor().prompt(prompt);
+        match self.term.read_hidden(&prompt) {
             Ok(Input::Text(text)) => Ok(text),
             Ok(Input::Cancel) => Err(self.cancelled()),
             Err(e) => Err(self.read_error(&e)),
@@ -747,14 +1018,18 @@ impl Wizard<'_> {
     }
 
     fn cancelled(&mut self) -> i32 {
-        self.term
-            .print("\n\ncancelled; nothing from this step was saved.\n");
+        let d = self.decor();
+        self.term.print(&format!(
+            "\n\n{}\n",
+            d.yellow("cancelled; nothing from this step was saved.")
+        ));
         130
     }
 
     fn read_error(&mut self, e: &std::io::Error) -> i32 {
-        self.term
-            .print_err(&format!("\nerror: cannot read from the terminal: {e}\n"));
+        let d = self.decor();
+        let line = format!("error: cannot read from the terminal: {e}");
+        self.term.print_err(&format!("\n{}\n", d.red(&line)));
         1
     }
 }
@@ -767,13 +1042,6 @@ fn match_provider(answer: &str) -> Option<Provider> {
         }
     }
     Provider::parse(answer).ok()
-}
-
-fn cli_notice(provider: Provider) -> &'static str {
-    match provider {
-        Provider::CodexCli => CODEX_NOTICE,
-        _ => CLAUDE_NOTICE,
-    }
 }
 
 /// The default answer of an `[Y/n]` question is yes; only an explicit "n"/"no" declines.
@@ -881,16 +1149,12 @@ pub fn run_cli() -> i32 {
             config_dir_mode: config_dir.as_deref().and_then(crate::userconfig::file_mode),
             config_dir: config_dir.clone(),
             cwd_toml: None,
-            path_env: std::env::var("PATH").ok(),
         };
-        let mut report = check::build_report(&live_env, files);
-        check::run_provider_live(&mut report, &skillgen_llm::RealRunner);
+        let report = check::build_report(&live_env, files);
         check::run_live(&report, &get, &check::Endpoints::default())
     };
     let machine = Machine {
         set_env: &set_env,
-        path_env: std::env::var("PATH").ok(),
-        runner: &skillgen_llm::RealRunner,
         live: &live,
     };
     run(&mut term, env, &machine)
@@ -906,9 +1170,8 @@ fn snapshot() -> std::collections::HashMap<String, String> {
 mod tests {
     use super::*;
     use crate::check;
-    use crate::userconfig::{CONFIG_TEMPLATE, CREDENTIALS_TEMPLATE};
+    use crate::userconfig::CONFIG_TEMPLATE;
     use crate::web::secrets;
-    use skillgen_llm::{CommandOutput, CommandSpec, LlmError, Provider};
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
@@ -981,22 +1244,6 @@ mod tests {
         }
     }
 
-    struct FakeRunner {
-        runs: RefCell<Vec<CommandSpec>>,
-        code: Option<i32>,
-    }
-
-    impl CommandRunner for FakeRunner {
-        fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, LlmError> {
-            self.runs.borrow_mut().push(spec.clone());
-            Ok(CommandOutput {
-                code: self.code,
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            })
-        }
-    }
-
     struct Harness {
         _temp: tempfile::TempDir,
         dir: PathBuf,
@@ -1004,7 +1251,6 @@ mod tests {
         /// Values that came from the credentials file (a lower lookup stage than the shell).
         creds: RefCell<HashMap<String, String>>,
         term: RefCell<FakeTerminal>,
-        runner: FakeRunner,
         live_calls: RefCell<usize>,
         live_results: Vec<check::LiveResult>,
     }
@@ -1029,10 +1275,6 @@ mod tests {
                 vars: RefCell::new(vars),
                 creds: RefCell::new(HashMap::new()),
                 term: RefCell::new(FakeTerminal::new(interactive, script)),
-                runner: FakeRunner {
-                    runs: RefCell::new(Vec::new()),
-                    code: Some(0),
-                },
                 live_calls: RefCell::new(0),
                 live_results: Vec::new(),
             }
@@ -1041,19 +1283,6 @@ mod tests {
         fn with_live(mut self, results: Vec<check::LiveResult>) -> Self {
             self.live_results = results;
             self
-        }
-
-        /// A fake vendor binary in the injected `PATH`.
-        fn install(&self, program: &str) {
-            let bin = PathBuf::from(self.vars.borrow().get("PATH").unwrap());
-            std::fs::create_dir_all(&bin).unwrap();
-            let path = bin.join(program);
-            std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
         }
 
         fn run(&self) -> i32 {
@@ -1076,11 +1305,8 @@ mod tests {
                 *self.live_calls.borrow_mut() += 1;
                 self.live_results.clone()
             };
-            let path_env = self.vars.borrow().get("PATH").cloned();
             let machine = Machine {
                 set_env: &setter,
-                path_env,
-                runner: &self.runner,
                 live: &live,
             };
             let mut term = self.term.borrow_mut();
@@ -1215,6 +1441,29 @@ mod tests {
         // 5. the summary names the keys, never their values
         assert!(log.contains("LLM_API_KEY"), "{log}");
         assert!(log.contains("skillgen` to start"), "{log}");
+        assert!(
+            log.contains("Prefer a window? `skillgen serve` opens the same setup in your browser."),
+            "{log}"
+        );
+
+        // 6. the polished, concrete texts and the hidden-input guidance
+        assert!(
+            log.contains("The API key for the AI you picked (LLM API gateway)"),
+            "{log}"
+        );
+        assert!(
+            log.contains("skillgen sends the text of a skill to that AI when it writes or revises one; the key stays only in your private credentials file"),
+            "{log}"
+        );
+        assert!(
+            log.contains("Sign in at llmapi.ai, open the API keys page and copy your key (it looks like sk-...)."),
+            "{log}"
+        );
+        assert!(
+            log.contains("Paste with Ctrl+Shift+V or right-click in most terminals; Ctrl+V also works here. Nothing you type is shown."),
+            "{log}"
+        );
+        assert!(log.contains("Key (hidden): "), "{log}");
     }
 
     #[test]
@@ -1229,6 +1478,57 @@ mod tests {
             );
         }
         assert!(h.log().contains("Skipped"), "{}", h.log());
+    }
+
+    #[test]
+    fn provider_menu_lists_only_the_three_api_options() {
+        let h = Harness::new(true, llmapi_script("FAKE-KEY-0123456789", "n"));
+        assert_eq!(h.run(), 0, "{}", h.log());
+        let log = h.log();
+        for name in ["llmapi", "openai-compatible", "opencode-go"] {
+            assert!(log.contains(name), "missing {name}: {log}");
+        }
+        for removed in ["claude-cli", "codex-cli", "Claude Code", "Codex CLI"] {
+            assert!(!log.contains(removed), "still mentions {removed}: {log}");
+        }
+    }
+
+    #[test]
+    fn removed_provider_name_is_rejected_when_chosen() {
+        let h = Harness::new(
+            true,
+            vec![
+                Step::Line("claude-cli"),
+                Step::Line("claude-cli"),
+                Step::Line("claude-cli"),
+            ],
+        );
+        assert_eq!(h.run(), 1, "{}", h.log());
+        let log = h.log();
+        assert!(log.contains("That is not one of the options"), "{log}");
+        for name in ["llmapi", "openai-compatible", "opencode-go"] {
+            assert!(log.contains(name), "{log}");
+        }
+    }
+
+    #[test]
+    fn empty_required_key_retry_uses_the_new_message() {
+        let h = Harness::new(
+            true,
+            vec![
+                Step::Line("llmapi"),
+                Step::Hidden(String::new()),
+                Step::Hidden(String::new()),
+                Step::Hidden(String::new()),
+            ],
+        );
+        assert_eq!(h.run(), 1, "{}", h.log());
+        assert!(
+            h.log()
+                .contains("No key entered. Paste the key and press Enter (Esc cancels)."),
+            "{}",
+            h.log()
+        );
     }
 
     #[test]
@@ -1344,89 +1644,6 @@ mod tests {
     }
 
     #[test]
-    fn claude_cli_needs_no_key_and_writes_only_the_provider() {
-        let h = Harness::new(
-            true,
-            vec![
-                Step::Line("claude-cli"),
-                Step::Line("n"),
-                Step::Hidden(String::new()),
-                Step::Hidden(String::new()),
-                Step::Line(""),
-                Step::Line("n"),
-            ],
-        );
-        h.install("claude");
-        assert_eq!(h.run(), 0, "{}", h.log());
-        let log = h.log();
-        assert!(log.contains(CLAUDE_NOTICE), "{log}");
-        assert!(log.contains("`claude` is installed"), "{log}");
-        // No key prompt at all: the credentials file is untouched.
-        assert_eq!(h.read("credentials"), CREDENTIALS_TEMPLATE);
-        let config = h.read("config.toml");
-        let active: Vec<&str> = config
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.starts_with('#') && !l.is_empty())
-            .collect();
-        assert_eq!(active, vec!["provider = \"claude-cli\""], "{config}");
-    }
-
-    #[test]
-    fn a_missing_vendor_binary_asks_for_another_provider() {
-        let h = Harness::new(
-            true,
-            vec![
-                Step::Line("claude-cli"),
-                Step::Line("llmapi"),
-                Step::Hidden(FAKE_KEY.to_string()),
-                Step::Hidden(String::new()),
-                Step::Hidden(String::new()),
-                Step::Line(""),
-                Step::Line(""),
-                Step::Line("n"),
-            ],
-        );
-        assert_eq!(h.run(), 0, "{}", h.log());
-        let log = h.log();
-        assert!(log.contains("was not found on PATH"), "{log}");
-        assert!(log.contains("https://code.claude.com"), "{log}");
-        assert!(!log.contains(FAKE_KEY), "the secret leaked: {log}");
-        assert!(
-            h.read("credentials")
-                .contains(&format!("LLM_API_KEY={FAKE_KEY}")),
-            "{}",
-            h.read("credentials")
-        );
-    }
-
-    #[test]
-    fn the_login_probe_runs_only_after_the_user_agrees() {
-        let h = Harness::new(
-            true,
-            vec![
-                Step::Line("claude-cli"),
-                Step::Line("y"),
-                Step::Hidden(String::new()),
-                Step::Hidden(String::new()),
-                Step::Line(""),
-                Step::Line("n"),
-            ],
-        );
-        h.install("claude");
-        assert_eq!(h.run(), 0, "{}", h.log());
-        let runs = h.runner.runs.borrow();
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].program, "claude");
-        assert_eq!(runs[0].args, vec!["auth", "status"]);
-        assert!(
-            h.log().contains("`claude` reports a logged-in session"),
-            "{}",
-            h.log()
-        );
-    }
-
-    #[test]
     fn openai_compatible_validates_the_base_url() {
         let h = Harness::new(
             true,
@@ -1451,6 +1668,10 @@ mod tests {
                 .contains("base_url = \"https://example.test/v1\""),
             "{}",
             h.read("config.toml")
+        );
+        assert!(
+            log.contains("Use the API key your own OpenAI-compatible server expects."),
+            "{log}"
         );
     }
 
@@ -1503,27 +1724,6 @@ mod tests {
     // ---- shared texts and the config writer ----
 
     #[test]
-    fn the_cli_notices_are_the_ones_check_prints() {
-        for (name, notice) in [("claude-cli", CLAUDE_NOTICE), ("codex-cli", CODEX_NOTICE)] {
-            let vars = [("SKILLGEN_PROVIDER", name)];
-            let lookup = |k: &str| {
-                vars.iter()
-                    .find(|(n, _)| *n == k)
-                    .map(|(_, v)| v.to_string())
-            };
-            let env = check::Env {
-                shell: &lookup,
-                dotenv: &lookup,
-                all: &lookup,
-            };
-            let report = check::build_report(&env, check::Files::default());
-            assert_eq!(report.provider.known, Provider::parse(name).ok());
-            let text = check::render(&report);
-            assert!(text.contains(notice), "{name}: {text}");
-        }
-    }
-
-    #[test]
     fn merge_config_keeps_other_settings_and_stays_valid() {
         let existing = "# keep me\nlicense = \"MIT\"\n";
         let text = merge_config(
@@ -1539,11 +1739,11 @@ mod tests {
         assert_eq!(cfg.provider.as_deref(), Some("llmapi"));
         assert_eq!(cfg.out_dir.as_deref(), Some("/tmp/out"));
         // Replacing an active key keeps exactly one line for it.
-        let text = merge_config(&text, &[("provider", "codex-cli".to_string())]);
+        let text = merge_config(&text, &[("provider", "opencode-go".to_string())]);
         assert_eq!(text.matches("provider =").count(), 1, "{text}");
         assert_eq!(
             crate::FileConfig::parse(&text).unwrap().provider.as_deref(),
-            Some("codex-cli")
+            Some("opencode-go")
         );
         // A comment that mentions the key is not the key.
         let text = merge_config(

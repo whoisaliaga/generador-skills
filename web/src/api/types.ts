@@ -21,7 +21,7 @@ export type ErrorCode =
 export type SourceKind = 'default' | 'env' | 'toml';
 export type SecretStatus = 'set' | 'unset';
 export type SecretOrigin = 'shell' | 'dotenv' | 'credentials' | 'none';
-export type ProviderKind = 'http' | 'cli';
+export type ProviderKind = 'http';
 export type StaleState = 'unknown' | 'current' | 'outdated' | 'error';
 export type DiffKind = 'same' | 'removed' | 'added';
 export type Verdict = 'current' | 'outdated' | 'unverified';
@@ -51,9 +51,6 @@ export interface ActiveProvider {
   name: string;
   source: SourceKind;
   requires_key: boolean;
-  binary_found: boolean | null;
-  logged_in: boolean | null;
-  notice: string | null;
 }
 
 export interface SettingValue {

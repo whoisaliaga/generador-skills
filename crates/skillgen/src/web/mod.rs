@@ -50,8 +50,6 @@ pub struct EnvView {
     pub all: EnvLookup,
     pub set: EnvSetter,
     pub remove: EnvRemover,
-    /// `PATH` used to look for the CLI provider binaries; `None` when unknown.
-    pub path_env: Option<String>,
 }
 
 impl std::fmt::Debug for EnvView {
@@ -81,7 +79,6 @@ pub fn process_env(shell: HashMap<String, String>, dotenv: HashMap<String, Strin
         all: Box::new(|k| std::env::var(k).ok()),
         set: Box::new(|k, v| std::env::set_var(k, v)),
         remove: Box::new(|k| std::env::remove_var(k)),
-        path_env: std::env::var("PATH").ok(),
     }
 }
 

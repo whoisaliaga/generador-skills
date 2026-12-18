@@ -6,7 +6,7 @@ use crate::cli::{parse_create, parse_suggest, parse_update, CreateArgs};
 use crate::stale_cmd::{parse_stale, StaleArgs};
 use crate::userconfig::{choose_toml, TomlChoice};
 use crate::{default_out_dir, DefaultFrom, FileConfig};
-use skillgen_llm::{CommandRunner, Provider, RealRunner};
+use skillgen_llm::Provider;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -315,9 +315,6 @@ pub struct Files {
     pub config_dir: Option<PathBuf>,
     /// Current-directory settings file; `None` means `skillgen.toml` in the working directory.
     pub cwd_toml: Option<PathBuf>,
-    /// `PATH` used to look for the vendor binaries of the CLI providers (injectable; `None`
-    /// means the lookup could not run and the binary state is unknown).
-    pub path_env: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -355,21 +352,12 @@ pub struct ProviderStatus {
     /// `None` when the name is not one of the known providers.
     pub known: Option<Provider>,
     pub requires_key: bool,
-    /// `Some` only for the CLI providers; `None` when `PATH` was not available.
-    pub binary_found: Option<bool>,
-    /// `None` unless `--live` ran; a CLI provider that does not report a login is `Some(false)`.
-    pub logged_in: Option<bool>,
     /// `openai-compatible` without an explicit base URL.
     pub base_url_missing: bool,
 }
 
 /// Which provider answers: `SKILLGEN_PROVIDER` (env) > `provider` in the settings file > `llmapi`.
-pub fn provider_status(
-    file: &FileConfig,
-    env: &Env,
-    toml_label: &str,
-    path_env: Option<&str>,
-) -> ProviderStatus {
+pub fn provider_status(file: &FileConfig, env: &Env, toml_label: &str) -> ProviderStatus {
     let raw = file.lookup("SKILLGEN_PROVIDER", env.all);
     let source = match origin_env("SKILLGEN_PROVIDER", env) {
         Origin::Shell => "env SKILLGEN_PROVIDER (shell)".to_string(),
@@ -383,20 +371,11 @@ pub fn provider_status(
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| Provider::LlmApi.name().to_string());
     let known = Provider::parse(&name).ok();
-    let binary_found = match path_env {
-        Some(path) => known.filter(|p| p.is_cli()).map(|p| {
-            skillgen_llm::find_on_path(p.program().unwrap_or_default(), Some(path)).is_some()
-        }),
-        // No PATH to search (injected tests, or an OS without it): the state is unknown.
-        None => None,
-    };
     ProviderStatus {
         name,
         source,
         known,
         requires_key: known.map(Provider::requires_key).unwrap_or(false),
-        binary_found,
-        logged_in: None,
         base_url_missing: known == Some(Provider::OpenAiCompatible)
             && file.lookup("LLM_API_BASE_URL", env.all).is_none(),
     }
@@ -424,11 +403,7 @@ pub fn settings_for(
         Origin::Unset => "default".to_string(),
     };
     let lookup = |var: &str| file.lookup(var, env.all);
-    let model_default = if provider.is_cli() {
-        "(provider default)"
-    } else {
-        skillgen_llm::DEFAULT_MODEL
-    };
+    let model_default = skillgen_llm::DEFAULT_MODEL;
     let base_default = match provider {
         Provider::OpenCodeGo => skillgen_llm::DEFAULT_OPENCODE_BASE_URL,
         Provider::OpenAiCompatible => "",
@@ -529,7 +504,7 @@ pub fn build_report(env: &Env, files: Files) -> Report {
         Some(p) => load_config(p),
         None => (FileConfig::default(), ConfigState::NotFound),
     };
-    let provider = provider_status(&file, env, toml.source.label(), files.path_env.as_deref());
+    let provider = provider_status(&file, env, toml.source.label());
     let mut keys: Vec<KeyStatus> = KEYS
         .iter()
         .map(|k| key_status(k, env, required_key(k, provider.known)))
@@ -559,21 +534,17 @@ pub fn build_report(env: &Env, files: Files) -> Report {
     }
 }
 
-/// Which of the fixed key names each provider requires. The CLI providers need no API key.
+/// Which of the fixed key names each provider requires.
 fn required_key(name: &str, provider: Option<Provider>) -> bool {
     match provider {
         Some(Provider::OpenCodeGo) => name == "OPENCODE_API_KEY",
-        Some(Provider::ClaudeCli | Provider::CodexCli) => false,
         _ => name == "LLM_API_KEY",
     }
 }
 
-/// Problems contributed by the provider itself (unknown name, missing base URL or binary, no login).
+/// Problems contributed by the provider itself (unknown name or missing base URL).
 pub fn provider_problems(provider: &ProviderStatus) -> usize {
-    usize::from(provider.known.is_none())
-        + usize::from(provider.base_url_missing)
-        + usize::from(provider.binary_found == Some(false))
-        + usize::from(provider.logged_in == Some(false))
+    usize::from(provider.known.is_none()) + usize::from(provider.base_url_missing)
 }
 
 /// True when `--live` would send the (credit-spending) Tavily search.
@@ -654,22 +625,6 @@ pub fn run_live(
         .collect()
 }
 
-/// With `--live`, ask a CLI provider's own status command whether it is logged in. Only the
-/// exit code is used; no credential file is read.
-pub fn run_provider_live(report: &mut Report, runner: &dyn CommandRunner) {
-    let Some(provider) = report.provider.known else {
-        return;
-    };
-    if !provider.is_cli() {
-        return;
-    }
-    report.provider.logged_in = if report.provider.binary_found == Some(false) {
-        Some(false)
-    } else {
-        skillgen_llm::login_check(provider, runner).ok()
-    };
-}
-
 pub fn problem_count(report: &Report) -> usize {
     let keys: usize = report
         .keys
@@ -720,13 +675,10 @@ fn credentials_line(report: &Report) -> String {
     }
 }
 
-/// Role label of one key, provider-aware (the CLI providers need no API key at all).
+/// Role label of one key, provider-aware.
 fn key_role(name: &str, provider: Option<Provider>) -> &'static str {
     match name {
         "LLM_API_KEY" => match provider {
-            Some(Provider::ClaudeCli | Provider::CodexCli) => {
-                "not needed: this provider uses your own vendor login"
-            }
             Some(Provider::OpenCodeGo) => "not needed: opencode-go uses OPENCODE_API_KEY",
             _ => "required",
         },
@@ -798,48 +750,6 @@ pub fn render(report: &Report) -> String {
         report.provider.name, report.provider.source
     );
     match report.provider.known {
-        Some(p) if p.is_cli() => {
-            let program = p.program().unwrap_or_default();
-            match report.provider.binary_found {
-                Some(true) => {
-                    let _ = writeln!(o, "  binary: `{program}` found on PATH");
-                }
-                Some(false) => {
-                    let _ = writeln!(
-                        o,
-                        "  PROBLEM: `{program}` was not found on PATH; fix: {}",
-                        p.install_hint().unwrap_or("install it")
-                    );
-                }
-                None => {
-                    let _ = writeln!(o, "  binary: not checked (PATH unavailable)");
-                }
-            }
-            let fix = match p {
-                Provider::ClaudeCli => "claude auth login",
-                _ => "codex login",
-            };
-            match report.provider.logged_in {
-                Some(true) => {
-                    let _ = writeln!(o, "  login: logged in (`{program}` reports a session)");
-                }
-                Some(false) => {
-                    let _ = writeln!(o, "  login: PROBLEM: not logged in; fix: run `{fix}`");
-                }
-                None => {
-                    let _ = writeln!(
-                        o,
-                        "  login: not checked (rerun with `skillgen check --live`)"
-                    );
-                }
-            }
-            // Vendor terms are shown every time the provider is active, not only with --live.
-            let notice = match p {
-                Provider::CodexCli => "codex-cli uses your own ChatGPT login through the codex CLI. OpenAI's terms restrict how ChatGPT plans may be used by third-party tools; you are responsible for using it within them.",
-                _ => "claude-cli runs your own installed Claude Code with your own login; skillgen never reads or stores your credentials.",
-            };
-            let _ = writeln!(o, "  notice: {notice}");
-        }
         Some(Provider::OpenAiCompatible) if report.provider.base_url_missing => {
             let _ = writeln!(
                 o,
@@ -942,7 +852,6 @@ fn build_with_live(
 ) -> Report {
     let mut report = build_report(env, files);
     if let Some(endpoints) = live {
-        run_provider_live(&mut report, &RealRunner);
         if tavily_will_run(&report) {
             let _ = writeln!(notice, "{TAVILY_NOTICE}\n");
             let _ = notice.flush();
@@ -1000,8 +909,6 @@ pub struct ProviderJson {
     pub name: String,
     pub source: String,
     pub requires_key: bool,
-    pub binary_found: Option<bool>,
-    pub logged_in: Option<bool>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -1071,8 +978,6 @@ pub fn to_json(report: &Report) -> CheckJson {
             name: report.provider.name.clone(),
             source: report.provider.source.clone(),
             requires_key: report.provider.requires_key,
-            binary_found: report.provider.binary_found,
-            logged_in: report.provider.logged_in,
         },
         out_dir: setting("out_dir"),
         model: setting("model"),
@@ -2577,15 +2482,12 @@ mod tests {
 #[cfg(test)]
 mod provider_tests {
     use super::*;
-    use skillgen_llm::{CommandOutput, CommandSpec, LlmError};
     use std::collections::HashMap;
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
     const KEY: &str = "sk-super-secret-123";
     const OC_KEY: &str = "oc_sk_super-secret-123";
-    const CODEX_NOTICE: &str = "codex-cli uses your own ChatGPT login through the codex CLI. OpenAI's terms restrict how ChatGPT plans may be used by third-party tools; you are responsible for using it within them.";
-
     fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs
             .iter()
@@ -2624,21 +2526,6 @@ mod provider_tests {
         }
     }
 
-    /// A temp dir with an executable fake vendor binary.
-    fn bin_dir(names: &[&str]) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        for name in names {
-            let p = dir.path().join(name);
-            std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-        }
-        dir
-    }
-
     #[test]
     fn default_provider_is_llmapi_and_is_reported_with_its_source() {
         let r = report_env(&[]);
@@ -2648,10 +2535,6 @@ mod provider_tests {
         );
         assert_eq!(r.provider.known, Some(Provider::LlmApi));
         assert!(r.provider.requires_key);
-        assert_eq!(
-            (r.provider.binary_found, r.provider.logged_in),
-            (None, None)
-        );
         let text = render(&r);
         assert!(
             text.contains("provider: llmapi (source: default)"),
@@ -2664,18 +2547,17 @@ mod provider_tests {
             (p.name.as_str(), p.source.as_str(), p.requires_key),
             ("llmapi", "default", true)
         );
-        assert_eq!((p.binary_found, p.logged_in), (None, None));
     }
 
     #[test]
     fn provider_precedence_is_env_then_toml_then_default() {
-        let env_report = report_env(&[("SKILLGEN_PROVIDER", "claude-cli")]);
-        assert_eq!(env_report.provider.name, "claude-cli");
+        let env_report = report_env(&[("SKILLGEN_PROVIDER", "opencode-go")]);
+        assert_eq!(env_report.provider.name, "opencode-go");
         assert!(env_report.provider.source.contains("SKILLGEN_PROVIDER"));
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("skillgen.toml");
-        std::fs::write(&path, "provider = \"codex-cli\"\n").unwrap();
+        std::fs::write(&path, "provider = \"llmapi\"\n").unwrap();
         let r = report(
             &[],
             &[],
@@ -2685,7 +2567,7 @@ mod provider_tests {
                 ..Default::default()
             },
         );
-        assert_eq!(r.provider.name, "codex-cli");
+        assert_eq!(r.provider.name, "llmapi");
         assert_eq!(r.provider.source, "skillgen.toml");
 
         // env wins over the file.
@@ -2716,17 +2598,30 @@ mod provider_tests {
     }
 
     #[test]
-    fn cli_providers_do_not_require_llm_api_key() {
-        for name in ["claude-cli", "codex-cli"] {
-            let r = provider_report(name);
-            let llm = r.keys.iter().find(|k| k.name == "LLM_API_KEY").unwrap();
-            assert!(!llm.required, "{name} must not require LLM_API_KEY");
+    fn removed_cli_provider_config_fails_with_the_three_valid_names() {
+        for removed in ["claude-cli", "codex-cli"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("skillgen.toml");
+            std::fs::write(&path, format!("provider = \"{removed}\"\n")).unwrap();
+            let r = report(
+                &[],
+                &[],
+                Files {
+                    cwd_toml: Some(path),
+                    dotenv: Dotenv::Loaded,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(r.provider.known, None, "{removed}");
+            assert_eq!(exit_code(&r), 1, "{removed}");
             let text = render(&r);
-            assert!(!text.contains(REQUIRED_UNSET), "{text}");
-            assert!(!text.contains("LLM_API_KEY (required)"), "{text}");
-            // No key is required, so nothing is missing here.
-            assert_eq!(exit_code(&r), 0, "{text}");
-            assert!(r.provider.binary_found.is_none());
+            assert!(
+                text.contains(&format!("unknown provider \"{removed}\"")),
+                "{text}"
+            );
+            for name in ["llmapi", "openai-compatible", "opencode-go"] {
+                assert!(text.contains(name), "{text}");
+            }
         }
     }
 
@@ -2775,152 +2670,6 @@ mod provider_tests {
         assert!(!r.provider.base_url_missing);
         assert_eq!(exit_code(&r), 0);
         assert_masked(&render(&r));
-    }
-
-    #[test]
-    fn a_missing_cli_binary_is_a_problem_with_the_exact_fix() {
-        for (name, hint) in [
-            (
-                "claude-cli",
-                "install Claude Code from https://code.claude.com",
-            ),
-            ("codex-cli", "install the OpenAI Codex CLI"),
-        ] {
-            let empty = tempfile::tempdir().unwrap();
-            let r = report(
-                &[("SKILLGEN_PROVIDER", name)],
-                &[("SKILLGEN_PROVIDER", name)],
-                Files {
-                    path_env: Some(empty.path().to_str().unwrap().into()),
-                    dotenv: Dotenv::Loaded,
-                    ..Default::default()
-                },
-            );
-            assert_eq!(r.provider.binary_found, Some(false), "{name}");
-            assert_eq!(exit_code(&r), 1);
-            let text = render(&r);
-            assert!(text.contains("was not found on PATH"), "{text}");
-            assert!(text.contains(hint), "{text}");
-        }
-
-        let dir = bin_dir(&["claude"]);
-        let r = report(
-            &[("SKILLGEN_PROVIDER", "claude-cli")],
-            &[("SKILLGEN_PROVIDER", "claude-cli")],
-            Files {
-                path_env: Some(dir.path().to_str().unwrap().into()),
-                dotenv: Dotenv::Loaded,
-                ..Default::default()
-            },
-        );
-        assert_eq!(r.provider.binary_found, Some(true));
-        assert_eq!(exit_code(&r), 0);
-        assert!(render(&r).contains("found on PATH"));
-    }
-
-    struct LoginRunner {
-        code: i32,
-        calls: std::sync::Mutex<Vec<(String, Vec<String>)>>,
-    }
-
-    impl skillgen_llm::CommandRunner for LoginRunner {
-        fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, LlmError> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((spec.program.clone(), spec.args.clone()));
-            Ok(CommandOutput {
-                code: Some(self.code),
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            })
-        }
-    }
-
-    #[test]
-    fn live_login_state_comes_from_the_vendor_status_command() {
-        let dir = bin_dir(&["claude", "codex"]);
-        for (name, program, args, fix) in [
-            (
-                "claude-cli",
-                "claude",
-                ["auth", "status"],
-                "claude auth login",
-            ),
-            ("codex-cli", "codex", ["login", "status"], "codex login"),
-        ] {
-            let r = report(
-                &[("SKILLGEN_PROVIDER", name)],
-                &[("SKILLGEN_PROVIDER", name)],
-                Files {
-                    path_env: Some(dir.path().to_str().unwrap().into()),
-                    dotenv: Dotenv::Loaded,
-                    ..Default::default()
-                },
-            );
-            let mut not_logged = r.clone();
-            let runner = LoginRunner {
-                code: 1,
-                calls: std::sync::Mutex::new(Vec::new()),
-            };
-            run_provider_live(&mut not_logged, &runner);
-            let calls = runner.calls.lock().unwrap().clone();
-            assert_eq!(calls[0].0, program);
-            assert_eq!(calls[0].1, args);
-            assert_eq!(not_logged.provider.logged_in, Some(false));
-            assert_eq!(exit_code(&not_logged), 1);
-            let text = render(&not_logged);
-            assert!(text.contains("not logged in"), "{text}");
-            assert!(text.contains(fix), "{text}");
-            assert_eq!(
-                to_json(&not_logged).settings.provider.logged_in,
-                Some(false)
-            );
-
-            let mut logged = r.clone();
-            let runner = LoginRunner {
-                code: 0,
-                calls: std::sync::Mutex::new(Vec::new()),
-            };
-            run_provider_live(&mut logged, &runner);
-            assert_eq!(logged.provider.logged_in, Some(true));
-            assert_eq!(exit_code(&logged), 0);
-            assert!(render(&logged).contains("logged in"));
-        }
-    }
-
-    #[test]
-    fn live_login_is_not_checked_without_live() {
-        let dir = bin_dir(&["claude"]);
-        let r = report(
-            &[("SKILLGEN_PROVIDER", "claude-cli")],
-            &[("SKILLGEN_PROVIDER", "claude-cli")],
-            Files {
-                path_env: Some(dir.path().to_str().unwrap().into()),
-                dotenv: Dotenv::Loaded,
-                ..Default::default()
-            },
-        );
-        assert_eq!(r.provider.logged_in, None);
-        let text = render(&r);
-        assert!(text.contains("not checked"), "{text}");
-        assert!(text.contains("--live"), "{text}");
-    }
-
-    #[test]
-    fn cli_notices_are_printed() {
-        let codex = render(&provider_report("codex-cli"));
-        assert!(codex.contains(CODEX_NOTICE), "{codex}");
-        let claude = render(&provider_report("claude-cli"));
-        assert!(
-            claude.contains(
-                "claude-cli runs your own installed Claude Code with your own login; skillgen never reads or stores your credentials."
-            ),
-            "{claude}"
-        );
-        assert!(!claude.contains(CODEX_NOTICE), "{claude}");
-        let llmapi = render(&provider_report("llmapi"));
-        assert!(!llmapi.contains(CODEX_NOTICE) && !llmapi.contains("installed Claude Code"));
     }
 
     /// Mock that answers `n` connections with `status`, returning the raw requests.
@@ -3026,25 +2775,14 @@ mod provider_tests {
 
     #[test]
     fn json_provider_block_has_exactly_the_documented_keys() {
-        let r = provider_report("codex-cli");
+        let r = provider_report("llmapi");
         let v = serde_json::to_value(to_json(&r)).unwrap();
         let p = &v["settings"]["provider"];
         let mut keys: Vec<&str> = p.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort_unstable();
-        assert_eq!(
-            keys,
-            [
-                "binary_found",
-                "logged_in",
-                "name",
-                "requires_key",
-                "source"
-            ]
-        );
-        assert_eq!(p["name"], "codex-cli");
-        assert_eq!(p["requires_key"], false);
-        assert_eq!(p["binary_found"], serde_json::Value::Null);
-        assert_eq!(p["logged_in"], serde_json::Value::Null);
+        assert_eq!(keys, ["name", "requires_key", "source"]);
+        assert_eq!(p["name"], "llmapi");
+        assert_eq!(p["requires_key"], true);
 
         // Secrets never reach the JSON, whatever the provider is.
         for (provider, key, value) in [

@@ -1,7 +1,7 @@
 # Security
 
-skillgen reads API keys (`LLM_API_KEY`, and optionally `TAVILY_API_KEY` and `GITHUB_TOKEN`) and sends
-text to the services behind them. This page says what it does with them and how to report a problem.
+skillgen reads API keys (`LLM_API_KEY` or `OPENCODE_API_KEY`, and optionally `TAVILY_API_KEY` and
+`GITHUB_TOKEN`) and sends text to the services behind them. This page says what it does with them and how to report a problem.
 
 ## What skillgen does with your secrets
 
@@ -38,16 +38,6 @@ your browser cannot use it:
 - The page runs under a strict Content-Security-Policy (no inline scripts, no third-party hosts).
 - The API never returns a secret: only whether it is set, where it came from and its length.
 - It stops by itself after 30 minutes without use. Do not share the link: it contains the token.
-
-## Using your Claude or ChatGPT subscription
-
-With `SKILLGEN_PROVIDER=claude-cli` or `codex-cli`, skillgen runs **your own installed** Claude Code or Codex
-program with **your own login**. skillgen never reads, copies, stores or forwards those credentials, and it
-runs the program with its tools turned off, in an empty temporary folder, with your text sent on standard
-input rather than on the command line. Your skill text then goes to that vendor like any other use of the
-program. Anthropic's and OpenAI's terms decide how a subscription may be used by tools such as this one; the
-Claude route is the one Anthropic documents for the unmodified `claude` program, and the Codex route is a
-grey area you take responsibility for, which `skillgen check` reminds you of.
 
 ## Writing files
 

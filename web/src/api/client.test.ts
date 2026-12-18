@@ -156,11 +156,11 @@ describe('endpoints speak the contract', () => {
 
   it('saves settings, skills and update applications with the documented bodies', async () => {
     vi.mocked(fetch).mockImplementation(() => Promise.resolve(json({ ok: true, data: {} })));
-    await api.saveSettings({ provider: 'claude-cli', model: 'x' });
+    await api.saveSettings({ provider: 'opencode-go', model: 'x' });
     let [url, init] = lastCall();
     expect(url).toBe('/api/settings');
     expect(init.method).toBe('PUT');
-    expect(JSON.parse(String(init.body))).toEqual({ provider: 'claude-cli', model: 'x' });
+    expect(JSON.parse(String(init.body))).toEqual({ provider: 'opencode-go', model: 'x' });
 
     await api.saveSkill({ name: 'rust-cli', raw: '# x', overwrite: true, confirm_errors: true });
     [url, init] = lastCall();

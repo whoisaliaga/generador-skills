@@ -76,7 +76,6 @@ export const es: Dict = {
   'setup.providerTitle': 'Proveedor de IA',
   'setup.providerLabel': 'Qué IA responde',
   'setup.providerSource': 'origen: {source}',
-  'setup.providerNotice': 'Aviso',
   'setup.providerSaved': 'Proveedor guardado.',
   'setup.secretsTitle': 'Secretos',
   'setup.secretsHelp': 'Los valores se escriben en el fichero privado de credenciales y la página nunca los vuelve a leer.',

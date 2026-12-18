@@ -225,10 +225,19 @@ try {
   });
   check(apply.json?.data?.applied === 1 && apply.json?.data?.reload_hint?.includes('/reload'), 'apply writes and returns the reload hint');
 
-  const settings = await request(port, 'PUT', '/api/settings', { token, body: { provider: 'codex-cli' } });
+  const settings = await request(port, 'PUT', '/api/settings', { token, body: { provider: 'opencode-go' } });
   check(
-    settings.json?.data?.provider?.notice?.includes('codex-cli uses your own ChatGPT login'),
-    'provider notice is exposed',
+    settings.json?.data?.provider?.name === 'opencode-go' && settings.json?.data?.provider?.requires_key === true,
+    'provider selection is exposed',
+  );
+  const statusProviders = (await request(port, 'GET', '/api/status', { token })).json?.data?.providers;
+  check(
+    Array.isArray(statusProviders) &&
+      statusProviders.length === 3 &&
+      statusProviders.every((provider) => provider.kind === 'http') &&
+      statusProviders.some((provider) => provider.name === 'opencode-go') &&
+      !statusProviders.some((provider) => provider.name === 'claude-cli' || provider.name === 'codex-cli'),
+    'status lists only the three API providers',
   );
   check(
     (await request(port, 'PUT', '/api/settings', { token, body: { provider: 'nope' } })).status === 400,

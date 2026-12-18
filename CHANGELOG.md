@@ -6,6 +6,24 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1]
+
+### Removed
+- Subscription CLI providers (`claude-cli` and `codex-cli`) are gone: skillgen now links to the AI
+  only through API keys (`llmapi`, `openai-compatible`, `opencode-go`). A config that still names a
+  removed provider fails with the list of valid names. The `binary_found`, `logged_in` and `notice`
+  fields were removed from the provider status and JSON shape.
+
+### Changed
+- `skillgen setup` is a designed terminal interface: rule-delimited steps, colored badge and
+  headings, green prompts and ok lines, yellow warnings, red errors, with a plain `NO_COLOR`
+  fallback and one clean header.
+- `skillgen setup` explains each key in concrete terms (chosen provider, where to get it) and
+  accepts Ctrl+V through the system clipboard without ever inserting a literal `v`; Ctrl+U clears
+  the buffer, other Ctrl+letter combos are ignored, and nothing typed or pasted is echoed. The
+  wizard ends with a pointer to `skillgen serve`.
+- Docs, README and the web setup page follow the API-only provider list and shared secret texts.
+
 ## [0.2.0]
 
 ### Added
@@ -52,6 +70,7 @@ First public release.
 - Configuration from the environment, a project dotenv file and `skillgen.toml`.
 - Default skills folder `~/.agents/skills`, with a reminder to run `/reload` in Pi.
 
-[Unreleased]: https://github.com/whoisaliaga/generador-skills/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/whoisaliaga/generador-skills/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/whoisaliaga/generador-skills/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/whoisaliaga/generador-skills/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/whoisaliaga/generador-skills/releases/tag/v0.1.0

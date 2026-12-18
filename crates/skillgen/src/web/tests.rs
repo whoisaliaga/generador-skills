@@ -78,7 +78,6 @@ impl Fx {
             remove: Box::new(move |k| {
                 env_remove.lock().unwrap().remove(k);
             }),
-            path_env: None,
         }
     }
 
@@ -486,11 +485,26 @@ fn status_lists_the_four_secrets_and_every_provider_explanation() {
         ]
     );
     let providers = body["data"]["providers"].as_array().unwrap();
-    assert_eq!(providers.len(), 5);
+    assert_eq!(providers.len(), 3);
+    let names: Vec<&str> = providers
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["llmapi", "openai-compatible", "opencode-go"]);
     assert!(providers
         .iter()
         .all(|p| p["explain"].as_str().unwrap().len() > 10));
     assert_eq!(body["data"]["provider"]["name"], "llmapi");
+    let tavily = body["data"]["secrets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "TAVILY_API_KEY")
+        .unwrap();
+    assert!(
+        tavily["get_it"].as_str().unwrap().starts_with("tavily.com"),
+        "{tavily}"
+    );
     assert_eq!(
         body["data"]["settings"]["config_dir"],
         json!(fx.config.display().to_string())

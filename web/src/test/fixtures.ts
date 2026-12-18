@@ -13,26 +13,27 @@ const RELOAD_HINT =
 const SECRET_TEXT: Record<string, { label: string; purpose: string; get_it: string; required: boolean }> = {
   LLM_API_KEY: {
     label: 'AI key',
-    purpose: 'Lets skillgen ask an AI to write and revise skills.',
-    get_it: 'From your AI gateway dashboard.',
+    purpose:
+      'skillgen sends the text of a skill to that AI when it writes or revises one; the key stays only in your private credentials file',
+    get_it: 'Sign in at llmapi.ai, open the API keys page and copy your key (it looks like sk-...).',
     required: true,
   },
   OPENCODE_API_KEY: {
-    label: 'OpenCode key',
-    purpose: 'Lets the opencode-go provider answer with your OpenCode subscription.',
-    get_it: 'From your OpenCode Go account.',
+    label: 'OpenCode Go key',
+    purpose: 'Lets skillgen ask OpenCode Go when that provider is selected.',
+    get_it: 'In your OpenCode Go account, create a personal API key (it starts with oc_sk_...).',
     required: false,
   },
   TAVILY_API_KEY: {
     label: 'Tavily key',
-    purpose: 'Lets skillgen search the web for market topics and sources.',
-    get_it: 'From your Tavily dashboard after signing up.',
+    purpose: 'Searches the web in update mode and for the market topics a skill is missing.',
+    get_it: 'tavily.com → dashboard → API keys, it starts with tvly-...',
     required: false,
   },
   GITHUB_TOKEN: {
     label: 'GitHub token',
-    purpose: 'Raises the GitHub API rate limit when checking releases.',
-    get_it: 'From GitHub settings, developer settings, personal access tokens.',
+    purpose: 'Only raises the GitHub API rate limit when release versions are checked.',
+    get_it: 'GitHub → Settings → Developer settings → Personal access tokens (classic), no scopes needed',
     required: false,
   },
 };
@@ -44,9 +45,6 @@ export function statusFixture(overrides: Partial<Status> = {}): Status {
       name: 'llmapi',
       source: 'default',
       requires_key: true,
-      binary_found: null,
-      logged_in: null,
-      notice: null,
     },
     providers: [
       {
@@ -57,19 +55,18 @@ export function statusFixture(overrides: Partial<Status> = {}): Status {
         explain: 'An OpenAI-compatible gateway; you pay per use with an API key.',
       },
       {
-        name: 'claude-cli',
-        label: 'Claude subscription (Claude Code)',
-        kind: 'cli',
-        needs_key: null,
-        explain:
-          'Runs your own installed Claude Code with your own login. skillgen never reads or stores your credentials.',
+        name: 'openai-compatible',
+        label: 'Your own OpenAI-compatible endpoint',
+        kind: 'http',
+        needs_key: 'LLM_API_KEY',
+        explain: 'Any OpenAI-compatible server you point skillgen at with base_url.',
       },
       {
-        name: 'codex-cli',
-        label: 'ChatGPT subscription (Codex CLI)',
-        kind: 'cli',
-        needs_key: null,
-        explain: 'Runs your own installed codex CLI with your own ChatGPT login.',
+        name: 'opencode-go',
+        label: 'OpenCode Go',
+        kind: 'http',
+        needs_key: 'OPENCODE_API_KEY',
+        explain: "OpenCode Go's own endpoint; needs an oc_sk_ key from that account.",
       },
     ],
     secrets: (['LLM_API_KEY', 'OPENCODE_API_KEY', 'TAVILY_API_KEY', 'GITHUB_TOKEN'] as const).map(

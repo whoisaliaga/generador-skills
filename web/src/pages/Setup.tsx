@@ -182,12 +182,6 @@ export function SetupPage() {
             </li>
           ))}
         </ul>
-        {status.provider.notice ? (
-          <div className="callout callout--warn" role="note">
-            <h3>{t('setup.providerNotice')}</h3>
-            <p>{status.provider.notice}</p>
-          </div>
-        ) : null}
       </section>
 
       <section className="card" aria-labelledby="secrets-title">

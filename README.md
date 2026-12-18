@@ -15,8 +15,8 @@ current state of the market.
 - **Stay up to date.** `skillgen stale` tells you which skills may need updating (with a desktop
   notification if you want), without calling the AI again for unchanged skills.
 - **Suggest** topics the market covers and your skill does not, each backed by a search result.
-- **Your choice of AI:** an LLM API gateway, OpenCode Go, any OpenAI-compatible endpoint, or your own
-  installed Claude Code or Codex with your own login.
+- **Your choice of AI:** an LLM API gateway, OpenCode Go, or any OpenAI-compatible endpoint — all
+  through API keys.
 - Use it in the **terminal UI**, the **web interface** (`skillgen serve`, local to your machine), or
   as **plain commands with `--json`** for agents.
 
@@ -52,19 +52,20 @@ Check it worked: `skillgen --version`.
 ```bash
 skillgen setup             # 1. the guided wizard: explains each tool, asks for the keys with
                            #    hidden input, saves them privately and offers to test them
+skillgen serve             #    prefer a window? opens the same setup in your browser (127.0.0.1 only)
 skillgen check --live      # 2. confirms every key is accepted (never prints a key)
 skillgen                   # 3. the interactive UI: c = create, g = guided create, u = update
-skillgen serve             # 4. the same features in a local web app (127.0.0.1 only)
 ```
 
 `skillgen init` is the non-interactive alternative: it only creates the config folder and a
 private `credentials` file for you to edit by hand.
 
 The wizard prints the path of the `credentials` file. Any OpenAI-compatible gateway works for
-`LLM_API_KEY` (the default is `https://api.llmapi.ai`). You can also use your own Claude
-subscription or OpenAI Codex login through the vendor CLIs: set `SKILLGEN_PROVIDER=claude-cli` (or
-`codex-cli`) and no API key is needed. See [Choosing the AI](docs/reference.md#choosing-the-ai). `TAVILY_API_KEY` (web search) and `GITHUB_TOKEN`
-(higher GitHub rate limit) are optional. `skillgen check` shows where each setting comes from.
+`LLM_API_KEY` (the default is `https://api.llmapi.ai`); OpenCode Go uses `OPENCODE_API_KEY` and
+your own server uses `LLM_API_KEY` plus its base URL. See
+[Choosing the AI](docs/reference.md#choosing-the-ai). `TAVILY_API_KEY` (web search) and
+`GITHUB_TOKEN` (higher GitHub rate limit) are optional. `skillgen check` shows where each setting
+comes from.
 
 Skills are saved to `~/.agents/skills/<name>/SKILL.md`, a folder Pi reads. Run `/reload` in your Pi
 session to pick up a new one.

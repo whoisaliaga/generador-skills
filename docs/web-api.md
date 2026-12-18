@@ -63,20 +63,21 @@ for 10 minutes.
 ```json
 {
   "version": "0.2.0",
-  "provider": { "name": "llmapi", "source": "default|env|toml", "requires_key": true,
-                "binary_found": null, "logged_in": null,
-                "notice": null },
+  "provider": { "name": "llmapi", "source": "default|env|toml", "requires_key": true },
   "providers": [
     { "name": "llmapi", "label": "LLM API gateway", "kind": "http", "needs_key": "LLM_API_KEY",
       "explain": "An OpenAI-compatible gateway; you pay per use with an API key." },
-    { "name": "claude-cli", "label": "Claude subscription (Claude Code)", "kind": "cli", "needs_key": null,
-      "explain": "Runs your own installed Claude Code with your own login. skillgen never reads or stores your credentials." }
+    { "name": "openai-compatible", "label": "Your own OpenAI-compatible endpoint", "kind": "http",
+      "needs_key": "LLM_API_KEY",
+      "explain": "Any OpenAI-compatible server you point skillgen at with base_url." },
+    { "name": "opencode-go", "label": "OpenCode Go", "kind": "http", "needs_key": "OPENCODE_API_KEY",
+      "explain": "OpenCode Go's own endpoint; needs an oc_sk_ key from that account." }
   ],
   "secrets": [
     { "name": "LLM_API_KEY", "label": "AI key", "required": true, "status": "set|unset",
       "origin": "shell|dotenv|credentials|none", "length": 34, "problems": [],
-      "purpose": "Lets skillgen ask an AI to write and revise skills.",
-      "get_it": "From your AI gateway's dashboard." }
+      "purpose": "skillgen sends the text of a skill to that AI when it writes or revises one; the key stays only in your private credentials file",
+      "get_it": "Sign in at llmapi.ai, open the API keys page and copy your key (it looks like sk-...)." }
   ],
   "settings": {
     "config_dir": "/home/u/.config/skillgen",
@@ -95,8 +96,12 @@ for 10 minutes.
 ```
 
 `secrets[]` always lists `LLM_API_KEY`, `OPENCODE_API_KEY`, `TAVILY_API_KEY`, `GITHUB_TOKEN`
-with their `purpose` text (why skillgen uses that tool) so the app and the terminal wizard explain the
-same thing. `required` depends on the active provider.
+with their `purpose` text (why skillgen uses that tool) and concrete `get_it` instructions so the app
+and the terminal wizard explain the same thing. `LLM_API_KEY`'s `get_it` follows the active
+provider (llmapi or your own OpenAI-compatible server). `required` depends on the active provider.
+`providers[]` always lists the three API providers (`llmapi`, `openai-compatible`, `opencode-go`);
+the subscription CLI routes were removed in 0.2.1, so a `provider` of `claude-cli` or `codex-cli` is
+reported as unknown and `PUT /api/settings` rejects it with the three valid names.
 
 `problem_list` is the permission part of what `skillgen check` reports, for the config directory this
 server actually uses. It is built from the same predicates and carries the same message text the CLI
@@ -125,8 +130,9 @@ Removes the line from the credentials file. Response `{"name": "...", "status": 
 
 ### `PUT /api/settings`
 
-Body: any of `{"provider", "model", "base_url", "out_dir"}`. Unknown providers are `bad_request`. Writes
-`config.toml` atomically. Response is the `settings` object plus `provider`.
+Body: any of `{"provider", "model", "base_url", "out_dir"}`. Unknown providers (including the removed
+`claude-cli`/`codex-cli`) are `bad_request` with the three valid names. Writes `config.toml`
+atomically. Response is the `settings` object plus `provider` (`{name, source, requires_key}`).
 
 ### `POST /api/check/live`
 

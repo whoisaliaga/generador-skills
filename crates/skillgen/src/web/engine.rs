@@ -1,5 +1,5 @@
 //! The AI, registry and web-search seams. Production wires the real engines; tests inject fakes,
-//! so no test touches the network or a real `claude`/`codex` binary.
+//! so no test touches the network.
 use skillgen_llm::{chat, Config, LlmError, Provider};
 use skillgen_research::{
     CratesIo, EndOfLife, GitHubReleases, Npm, PyPi, Source, Tavily, WebSearch,
@@ -63,18 +63,13 @@ pub fn real_ask(file: Arc<Mutex<FileConfig>>) -> AskFn {
                 LlmError::MissingKey
                 | LlmError::MissingKeyVar(_)
                 | LlmError::MissingBaseUrl
-                | LlmError::UnknownProvider(_)
-                | LlmError::MissingProgram { .. } => EngineError::NotConfigured(e.to_string()),
-                LlmError::Io(m) => EngineError::Other(m),
+                | LlmError::UnknownProvider(_) => EngineError::NotConfigured(e.to_string()),
                 other => EngineError::Provider(other.to_string()),
             },
         )?;
         chat(&cfg, system, user)
             .map(|r| r.content)
-            .map_err(|e| match e {
-                LlmError::Io(m) => EngineError::Other(m),
-                other => EngineError::Provider(other.to_string()),
-            })
+            .map_err(|e| EngineError::Provider(e.to_string()))
     })
 }
 

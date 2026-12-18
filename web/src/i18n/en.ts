@@ -74,7 +74,6 @@ export const en = {
   'setup.providerTitle': 'AI provider',
   'setup.providerLabel': 'Which AI answers',
   'setup.providerSource': 'source: {source}',
-  'setup.providerNotice': 'Notice',
   'setup.providerSaved': 'Provider saved.',
   'setup.secretsTitle': 'Secrets',
   'setup.secretsHelp': 'Values are written to the private credentials file and never read back by the page.',

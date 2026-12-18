@@ -34,8 +34,7 @@ pub const CONFIG_TEMPLATE: &str = "\
 # base_url = \"https://api.llmapi.ai\"
 
 # Which AI answers (default: llmapi). One of:
-#   llmapi | openai-compatible | opencode-go | claude-cli | codex-cli
-# The CLI providers run your own installed `claude` or `codex` with your own login and need no key.
+#   llmapi | openai-compatible | opencode-go
 # provider = \"llmapi\"
 
 # Frontmatter license of created skills (default: Apache-2.0).
@@ -53,7 +52,7 @@ pub const CREDENTIALS_TEMPLATE: &str = "\
 #
 # shell variables and ./.env still win over the values in this file.
 #
-# LLM_API_KEY    (required)  API key from your LLM API gateway account (not needed by the CLI providers).
+# LLM_API_KEY    (required)  API key from your LLM API gateway account.
 # OPENCODE_API_KEY (required for opencode-go)  key from your OpenCode Go account; it starts with oc_sk_.
 # TAVILY_API_KEY (optional)  from your Tavily account; enables the web search fallback.
 # GITHUB_TOKEN   (optional)  personal access token; only raises the GitHub API rate limit.

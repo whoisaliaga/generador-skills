@@ -727,7 +727,6 @@ fn run_check(live: bool, json: bool, dotenv_path: &Path) -> ! {
         config_dir_mode: dir.as_deref().and_then(userconfig::file_mode),
         config_dir: dir,
         cwd_toml: None,
-        path_env: std::env::var("PATH").ok(),
     };
     let (shell_l, dotenv_l, all_l) = (
         |k: &str| shell.get(k).cloned(),

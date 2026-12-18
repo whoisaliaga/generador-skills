@@ -37,8 +37,12 @@ beforeEach(() => {
 describe('Setup page', () => {
   it('explains why each tool is used, where to get the key and the current status', async () => {
     renderSetup();
-    expect(await screen.findByText('Lets skillgen ask an AI to write and revise skills.')).toBeVisible();
-    expect(screen.getByText('From your Tavily dashboard after signing up.')).toBeVisible();
+    expect(
+      await screen.findByText(
+        'skillgen sends the text of a skill to that AI when it writes or revises one; the key stays only in your private credentials file',
+      ),
+    ).toBeVisible();
+    expect(screen.getByText('tavily.com → dashboard → API keys, it starts with tvly-...')).toBeVisible();
     expect(screen.getAllByText('not set').length).toBeGreaterThan(0);
     expect(screen.getByText('An OpenAI-compatible gateway; you pay per use with an API key.')).toBeVisible();
     expect(screen.getByText('required')).toBeVisible();
@@ -90,19 +94,6 @@ describe('Setup page', () => {
     expect(await screen.findByText('TAVILY_API_KEY removed.')).toBeVisible();
   });
 
-  it('shows the provider notice in a visible callout', async () => {
-    const notice =
-      'codex-cli uses your own ChatGPT login through the codex CLI. You are responsible for using it within OpenAI terms.';
-    mocks.api.status.mockResolvedValue(
-      statusFixture({
-        provider: { ...statusFixture().provider, name: 'codex-cli', source: 'toml', notice },
-      }),
-    );
-    renderSetup();
-    expect(await screen.findByText(notice)).toBeVisible();
-    expect(screen.getByText('Notice')).toBeVisible();
-  });
-
   it('says the live check spends one Tavily credit before calling it', async () => {
     mocks.api.liveCheck.mockResolvedValue({
       services: [{ service: 'LLM API', ok: true, detail: 'key accepted' }],
@@ -124,9 +115,9 @@ describe('Setup page', () => {
     const user = userEvent.setup();
     renderSetup();
     const provider = (await screen.findByLabelText('Which AI answers')) as HTMLSelectElement;
-    await user.selectOptions(provider, 'claude-cli');
+    await user.selectOptions(provider, 'opencode-go');
     await waitFor(() =>
-      expect(mocks.api.saveSettings).toHaveBeenCalledWith({ provider: 'claude-cli' }),
+      expect(mocks.api.saveSettings).toHaveBeenCalledWith({ provider: 'opencode-go' }),
     );
     expect(await screen.findByText('Provider saved.')).toBeVisible();
 
