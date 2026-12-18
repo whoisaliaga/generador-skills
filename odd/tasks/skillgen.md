@@ -48,18 +48,28 @@ Update mode and market research follow after the MVP.
 - T5h S9,S11: lint accepts section headings with trailing text (found by a real LLM run) — inline — commit: b8db0c6
 - T5i S9: create prompt states a 600-token hard limit and a reply over it is sent back once for shortening — inline — commit: 8350113
 
-- T11 S14: config discovery (shell > ./dotenv file > user config dir; ./skillgen.toml > user config.toml), `skillgen init`, secrets-file permission check — worker — commit: pending
-- T12 S15: package rename to `skillgen`, release workflow (checksums, Windows, dry run), install.sh — inline — commit: pending
-- T13 S16: README quickstart, CHANGELOG, CONTRIBUTING, SECURITY, main branch — inline — commit: pending
+- T11 S14: config discovery (shell > ./dotenv file > user config dir; ./skillgen.toml > user config.toml), `skillgen init`, secrets-file permission check — worker — commit: 22f31f9
+- T12 S15: package rename to `skillgen`, release workflow (checksums, Windows, dry run), install.sh — inline — commit: 8fe08af
+- T13 S16: README quickstart, CHANGELOG, CONTRIBUTING, SECURITY, main branch — inline — commit: 16d3b07
 
-- T15 S20: provider abstraction: HTTP (LLM API, OpenCode Go with `x-opencode-session`), `claude -p` and `codex exec` CLI backends, `provider` in config, check/doctor support — worker — commit: pending
-- T16 S17: `skillgen setup` interactive wizard with hidden input and explanations — worker — commit: pending
+- T15 S20: provider abstraction: HTTP (LLM API, OpenCode Go with `x-opencode-session`), `claude -p` and `codex exec` CLI backends, `provider` in config, check/doctor support — worker — commit: 20e8df7
+- T16 S17: `skillgen setup` interactive wizard with hidden input and explanations — worker — commit: 36c4000
 - T17 S18: AI-guided creation (interview, proposal, review) in TUI and CLI — worker — commit: pending
 - T18 S19: staleness: claim cache, `skillgen stale`, TUI banner, optional notification — worker — commit: pending
 
-- T19 S21: API contract and security model (docs/web-api.md) — inline — commit: pending
-- T20 S21: React + Vite + TypeScript frontend in web/ against the contract, with a mock server and tests — worker — commit: pending
-- T21 S21: Rust server (module in crates/skillgen), embedded assets, `skillgen serve`, token/Host/Origin/CSP defences, jobs, endpoints — worker (after T15) — commit: pending
+- T19 S21: API contract and security model (docs/web-api.md) — inline — commit: 0b533e1
+- T20 S21: React + Vite + TypeScript frontend in web/ against the contract, with a mock server and tests — worker — commit: 3dc3292
+- T21 S21: Rust server (module in crates/skillgen), embedded assets, `skillgen serve`, token/Host/Origin/CSP defences, jobs, endpoints — worker (after T15) — commit: df62a9f
+
+- T14 S14: review follow-ups (config dir permissions, atomic init --force) + --version/--help — inline — commit: 7c78030
+- T22 S15: release workflow builds the web interface before Rust and asserts the binary serves the app; CI web job — inline — commit: 42f76ab
+- T23 S21: web UI polish from the real-browser test (Apply disabled after success, header, honest stale wording, single save) — worker — commit: d9f5997
+- T24 S19,S21: web status reports permission problems like check; stale summary honest (known/checked_skills) — worker — commit: eebe0d0
+- T25 S14,S15: SECURITY and CHANGELOG 0.2.0 — inline — commit: 106c76d
+- T26 S17: skillgen setup terminal wizard — worker — commit: 36c4000
+- T27 S20: provider abstraction — worker — commit: 20e8df7
+- T28 S21: web API contract (docs/web-api.md) — inline — commit: 0b533e1
+- T29 S19: staleness engine + guided-creation engine (guide.rs, stale.rs) — worker — commit: 7574a60
 
 ## Log
 - L1: "Quier elaborar un proyecto para generar skills segun mis necesidades, debe ser en terminal (rust como base), que segun mi preferencia, me cree la skills o me actualice una skill segun el estado actual del mercado."
